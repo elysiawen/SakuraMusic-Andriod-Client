@@ -259,7 +259,14 @@ class AppContainer(private val appContext: Context) {
     }
 
     val authRepository: AuthRepository by lazy {
-        AuthRepository(api = api, cookies = cookieJar, settings = settings)
+        AuthRepository(
+            api = api,
+            cookies = cookieJar,
+            settings = settings,
+            // 会话被踢 / 主动登出 / 改密码后，播放器不会自己停，这里统一暂停。
+            // lazy 引用只在真正登出时才求值，不会造成初始化顺序问题。
+            onSignedOut = { playbackCenter.pause() },
+        )
     }
 
     val libraryRepository: LibraryRepository by lazy {

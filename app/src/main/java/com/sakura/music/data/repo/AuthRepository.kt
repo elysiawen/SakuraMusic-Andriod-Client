@@ -39,6 +39,13 @@ class AuthRepository(
     private val api: SakuraApi,
     private val cookies: SakuraCookieJar,
     private val settings: SettingsStore,
+    /**
+     * 登录态被清空时的收尾（停掉正在播放的音频）。
+     *
+     * 播放器不依赖登录态：会话在别处被踢掉后，UI 会回到登录页，但 ExoPlayer 不会自己停。
+     * 这里用回调解耦，由 AppContainer 注入 PlaybackCenter，避免两个仓库互相依赖。
+     */
+    private val onSignedOut: () -> Unit = {},
 ) {
 
     /**
@@ -110,6 +117,8 @@ class AuthRepository(
         _state.update { it.copy(busy = true) }
         // 服务端会话已经无效时登出照样算成功，本地清理不能少。
         runCatching { api.logout() }
+        // 登录态没了，声音不能继续放。
+        onSignedOut()
         cookies.clear()
         _state.value = AuthState()
     }
@@ -127,6 +136,7 @@ class AuthRepository(
      */
     suspend fun changePassword(oldPassword: String, newPassword: String) {
         api.changePassword(oldPassword, newPassword)
+        onSignedOut()
         cookies.clear()
         _state.value = AuthState()
     }
@@ -147,6 +157,8 @@ class AuthRepository(
      */
     fun onSessionExpired() {
         if (_state.value.user == null && !_state.value.offline) return
+        // 会话在别的设备上被踢掉：先停播放，再清登录态回登录页。
+        onSignedOut()
         cookies.clear()
         _state.value = AuthState()
     }
