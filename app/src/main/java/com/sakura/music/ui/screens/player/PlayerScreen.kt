@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -45,6 +46,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -406,6 +408,30 @@ fun PlayerScreen(onCollapse: () -> Unit, navigator: SakuraNavigator) {
                     actions = actions,
                     collapseGesture = collapseGesture,
                     modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        /*
+         * 会员共享标识：这一首的取流地址是别人分享的会员换出来的。
+         * 换歌时 PlaybackCenter 已清空 sharedBy，所以这里不用自己判断曲目是否变了。
+         */
+        state.sharedBy?.let { shared ->
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 58.dp, start = 24.dp, end = 24.dp),
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+            ) {
+                Text(
+                    text = "共享 · 这首用的是 ${shared.name} 分享的会员权益",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
         }

@@ -5,6 +5,7 @@ import com.sakura.music.data.model.Platform
 import com.sakura.music.data.model.PlayResolveResult
 import com.sakura.music.data.prefs.RoutePreference
 import com.sakura.music.data.prefs.SettingsStore
+import com.sakura.music.data.prefs.VipShareMode
 import com.sakura.music.data.remote.SakuraApi
 import com.sakura.music.data.room.SharedSource
 import kotlinx.coroutines.CoroutineScope
@@ -42,6 +43,9 @@ class PlaybackResolver(
     /** 用户给每个平台锁的取流方式；没设过就是「智能」。 */
     private val preferences = AtomicReference<Map<Platform, RoutePreference>>(emptyMap())
 
+    /** 各平台借用会员的策略；解析地址时要同步查，所以和取流方式一样缓存一份。 */
+    private val shareModes = AtomicReference<Map<Platform, VipShareMode>>(emptyMap())
+
     /** 锁定「直连」时连续失败了几首（平台 → 首数）。 */
     private val directFailures = ConcurrentHashMap<Platform, Int>()
 
@@ -68,6 +72,15 @@ class PlaybackResolver(
                 }
             }
         }
+        // 借用会员的策略跟着偏好走：设置页改完，下一次解析就生效。
+        scope.launch {
+            settings.vipShareModes.collect { modes ->
+                val changed = shareModes.get() != modes
+                shareModes.set(modes)
+                // 策略变了就丢掉旧地址：刚才借来的 / 尚未借来的结果都不该再按新策略继续用。
+                if (changed) cache.clear()
+            }
+        }
     }
 
     @Synchronized
@@ -77,6 +90,10 @@ class PlaybackResolver(
 
     fun preferenceOf(platform: Platform): RoutePreference =
         preferences.get()[platform] ?: RoutePreference.Default
+
+    /** 这个平台当前选的是「自动 / 优先 TA 的 / 仅自己」。 */
+    fun shareModeOf(platform: Platform): VipShareMode =
+        shareModes.get()[platform] ?: VipShareMode.Default
 
     fun isProxyOnly(platform: Platform): Boolean = proxyOnly.get().contains(platform)
 
@@ -234,7 +251,15 @@ class PlaybackResolver(
                 direct = DirectStream(url = shared.url, headers = shared.headers),
             )
         } else {
-            api.resolvePlay(request.platform, request.id, request.quality)
+            api.resolvePlay(
+                platform = request.platform,
+                id = request.id,
+                quality = request.quality,
+                // 会员标记与借用策略都交给网关判断：客户端只说「这首歌是 VIP 歌」和
+                // 「我愿意借用」，取流真正用谁的账号由服务端决定。
+                vip = request.vip,
+                shareMode = shareModeOf(request.platform).id,
+            )
         }
         cache[request.cacheKey] = Entry(result, System.currentTimeMillis())
         return result

@@ -42,13 +42,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.MoreExecutors
 import com.sakura.music.core.player.MusicPlaybackService
+import com.sakura.music.ui.appContainer
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * 全应用共用的一条播放会话。
@@ -99,6 +103,11 @@ fun MiniPlayerBar(
     modifier: Modifier = Modifier,
 ) {
     val player = controller
+    val container = appContainer()
+    // 只订阅「共享归属」这一项：播放状态每 500 毫秒都会更新，整份订阅会让这条迷你条跟着白重组。
+    val sharedBy by remember(container) {
+        container.playbackCenter.state.map { it.sharedBy }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
 
     var item by remember { mutableStateOf<MediaItem?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
@@ -220,6 +229,16 @@ fun MiniPlayerBar(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        // 正在用别人分享的会员：一句话说清楚这首是谁的权益。
+                        sharedBy?.let { shared ->
+                            Text(
+                                text = "共享 · 使用 ${shared.name} 的会员权益",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
 
                     IconButton(onClick = { if (active.isPlaying) active.pause() else active.play() }) {

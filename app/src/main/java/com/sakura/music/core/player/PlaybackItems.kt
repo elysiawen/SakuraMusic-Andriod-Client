@@ -28,21 +28,31 @@ object PlaybackExtras {
     const val HOST = "track"
 }
 
-/** 播放项的解析结果：ExoPlayer 拿到的 URI 里只带这三样。 */
+/** 播放项的解析结果：ExoPlayer 拿到的 URI 里只带这几样。 */
 data class PlayRequest(
     val platform: Platform,
     val id: String,
     val quality: Quality,
+    /** 是否会员专享；null = 不知道，`play/resolve` 不带这个字段。 */
+    val vip: Boolean? = null,
 ) {
-    fun uri(): Uri = Uri.Builder()
-        .scheme(PlaybackExtras.SCHEME)
-        .authority(PlaybackExtras.HOST)
-        .appendPath(platform.id)
-        .appendPath(id)
-        .appendQueryParameter("quality", quality.id)
-        .build()
+    fun uri(): Uri {
+        val builder = Uri.Builder()
+            .scheme(PlaybackExtras.SCHEME)
+            .authority(PlaybackExtras.HOST)
+            .appendPath(platform.id)
+            .appendPath(id)
+            .appendQueryParameter("quality", quality.id)
+        vip?.let { builder.appendQueryParameter("vip", if (it) "1" else "0") }
+        return builder.build()
+    }
 
-    /** 解析缓存用的键，必须与 [SakuraDataSource] 里的完全一致。 */
+    /**
+     * 解析缓存用的键，必须与 [SakuraDataSource] 里的完全一致。
+     *
+     * 刻意不含 [vip]：同一首歌的音频地址与「会员标记」无关，带上它会让已有的下载 / 缓存
+     * 在升级后突然命中不了。
+     */
     val cacheKey: String get() = "$platform:$id:$quality"
 
     companion object {
@@ -54,13 +64,14 @@ data class PlayRequest(
             val id = segments[1]
             if (id.isBlank()) return null
             val quality = Quality.fromId(uri.getQueryParameter("quality"))
-            return PlayRequest(platform, id, quality)
+            val vip = uri.getQueryParameter("vip")?.let { it == "1" }
+            return PlayRequest(platform, id, quality, vip)
         }
 
         fun of(track: UnifiedTrack, quality: Quality): PlayRequest? {
             val platform = track.primarySource?.platform ?: return null
             val id = track.primarySource?.id?.takeIf { it.isNotBlank() } ?: return null
-            return PlayRequest(platform, id, quality)
+            return PlayRequest(platform, id, quality, track.vip)
         }
     }
 }
@@ -78,7 +89,9 @@ fun UnifiedTrack.toMediaItem(
     artworkData: ByteArray? = null,
 ): MediaItem {
     val source = platform?.let { sourceOf(it) } ?: primarySource
-    val request = source?.let { PlayRequest(it.platform, it.id, quality) }
+    val request = source?.let {
+        PlayRequest(it.platform, it.id, quality, vip = this@toMediaItem.vip)
+    }
 
     val extras = Bundle().apply {
         putString(PlaybackExtras.TRACK_JSON, json.encodeToString(UnifiedTrack.serializer(), this@toMediaItem))

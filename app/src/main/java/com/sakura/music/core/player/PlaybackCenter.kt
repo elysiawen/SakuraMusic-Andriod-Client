@@ -7,6 +7,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.session.MediaController
 import com.sakura.music.data.cache.CacheManager
 import com.sakura.music.data.model.Platform
+import com.sakura.music.data.model.PlaySharedBy
 import com.sakura.music.data.model.Quality
 import com.sakura.music.data.model.UnifiedTrack
 import com.sakura.music.data.model.qualityLabel
@@ -78,6 +79,12 @@ data class PlaybackState(
     val unplayableKey: String? = null,
     /** 当前曲目只能听到试听片段（受版权或会员限制）。 */
     val trial: Boolean = false,
+    /**
+     * 当前这一首的地址用的是别人分享的会员时，这里是分享者。
+     *
+     * 换歌必须清空：它描述的是「这一条地址」的归属，不是账号的长期状态。
+     */
+    val sharedBy: PlaySharedBy? = null,
     /** true = 直连平台 CDN，false = 字节经网关转发。这是**预先**判断的结果。 */
     val usingDirect: Boolean = false,
     /**
@@ -622,6 +629,8 @@ class PlaybackCenter(
                 // 换歌了：上一首"播不了"的结论不能留给下一首，否则它会被无端跳过。
                 unplayableKey = null,
                 trial = false,
+                // 共享归属属于上一首的地址，换歌立刻清掉，等新地址解析出来再填。
+                sharedBy = null,
                 // 上一首的档位结论不能留给下一首：解析出来之前谁也不知道新的一首会降到哪。
                 actualQuality = null,
                 // 曲目自带清单的话当场就能筛，不能等异步那一步——否则刚换歌时打开音质弹层，
@@ -1393,7 +1402,7 @@ class PlaybackCenter(
      */
     private suspend fun primeResolve(track: UnifiedTrack) {
         val source = track.sourceOf(preferredPlatform ?: Platform.UNKNOWN) ?: track.primarySource ?: return
-        val request = PlayRequest(source.platform, source.id, quality)
+        val request = PlayRequest(source.platform, source.id, quality, vip = track.vip)
         runCatching { resolver.resolve(request) }
             .onSuccess { result ->
                 // 和 SakuraDataSource 用同一个判断：锁了「中转」就别预告直连，
@@ -1408,6 +1417,7 @@ class PlaybackCenter(
                 _state.update {
                     it.copy(
                         trial = result.trial,
+                        sharedBy = result.sharedBy,
                         usingDirect = willBeDirect,
                         // 显示「当前音质」用它：网关会把请求档位降级，回显的 quality 只是请求值。
                         actualQuality = result.effectiveQuality,

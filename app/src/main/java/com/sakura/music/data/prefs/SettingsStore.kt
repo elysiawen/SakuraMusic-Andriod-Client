@@ -57,6 +57,10 @@ class SettingsStore(private val context: Context, private val scope: CoroutineSc
         fun routePreference(platform: Platform) =
             stringPreferencesKey("route_preference_${platform.id}")
 
+        /** 每个平台借用会员的策略（`auto` / `shared` / `own`），见 [VipShareMode]。 */
+        fun vipShareMode(platform: Platform) =
+            stringPreferencesKey("vip_share_mode_${platform.id}")
+
         /** 每个网页端播放页效果各存一份 tuning patch（JSON），空对象就是全用默认值。 */
         fun effectSettings(effectId: String) =
             stringPreferencesKey("now_playing_effect_settings_$effectId")
@@ -182,6 +186,19 @@ class SettingsStore(private val context: Context, private val scope: CoroutineSc
     fun routePreference(platform: Platform): Flow<RoutePreference> = context.settingsDataStore.data
         .map { RoutePreference.fromId(it[Keys.routePreference(platform)]) }
 
+    /**
+     * 各平台借用会员的策略；没设过的平台就是 [VipShareMode.Default]。
+     *
+     * 一次收齐整张表：播放器解析地址时要同步查，界面也要按平台画下拉框，
+     * 分成两个流各自收集只会让两边更容易对不上。
+     */
+    val vipShareModes: Flow<Map<Platform, VipShareMode>> = context.settingsDataStore.data
+        .map { prefs ->
+            Platform.known.associateWith { platform ->
+                VipShareMode.fromId(prefs[Keys.vipShareMode(platform)])
+            }
+        }
+
     val rememberedUsername: Flow<String> = context.settingsDataStore.data
         .map { it[Keys.RememberedUsername].orEmpty() }
 
@@ -260,6 +277,13 @@ class SettingsStore(private val context: Context, private val scope: CoroutineSc
         // 「智能」是默认值：删掉键就是它，不必存一份和默认一样的东西。
         if (value == RoutePreference.Default) prefs.remove(Keys.routePreference(platform))
         else prefs[Keys.routePreference(platform)] = value.id
+    }
+
+    suspend fun setVipShareMode(platform: Platform, value: VipShareMode) = edit { prefs ->
+        if (!platform.isKnown) return@edit
+        // 「自动」是默认值：删掉键就是它。
+        if (value == VipShareMode.Default) prefs.remove(Keys.vipShareMode(platform))
+        else prefs[Keys.vipShareMode(platform)] = value.id
     }
 
     /**

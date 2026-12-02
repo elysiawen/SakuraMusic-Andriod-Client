@@ -164,7 +164,7 @@ class DownloadCenter(
         platform: Platform?,
     ): PlayRequest? {
         val source = platform?.let { track.sourceOf(it) } ?: track.primarySource ?: return null
-        return PlayRequest(source.platform, source.id, quality)
+        return PlayRequest(source.platform, source.id, quality, vip = track.vip)
     }
 
     private fun setProgress(cacheKey: String, percent: Int?) {

@@ -18,6 +18,9 @@ object Routes {
     /** 账户资料（昵称、密码、第三方账号、退出登录）：点账号页的头像那一栏进来。 */
     const val ACCOUNT_DETAIL = "account_detail"
 
+    /** 账号级会员共享：从账户资料里的「会员共享」那一行进来。 */
+    const val VIP_SHARE = "vip_share"
+
     /* ---- 榜单 / 平台歌单 ---- */
 
     const val COLLECTION_ARG_PLATFORM = "platform"

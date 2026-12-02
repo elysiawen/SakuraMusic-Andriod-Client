@@ -26,6 +26,11 @@ class SakuraNavigator(private val nav: NavHostController) {
         nav.navigate(Routes.ACCOUNT_DETAIL) { launchSingleTop = true }
     }
 
+    /** 账户资料里的「会员共享」。 */
+    fun openVipShare() {
+        nav.navigate(Routes.VIP_SHARE) { launchSingleTop = true }
+    }
+
     fun openCollection(platform: Platform, id: String, kind: CollectionKind, title: String) {
         nav.navigate(Routes.collection(platform, id, kind, title))
     }

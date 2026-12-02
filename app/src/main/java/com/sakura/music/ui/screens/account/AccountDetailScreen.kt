@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -145,6 +146,27 @@ fun AccountDetailScreen(navigator: SakuraNavigator) {
                     SectionHeader("第三方账号", modifier = Modifier.padding(start = 22.dp))
                     SakuraCard(modifier = Modifier.padding(horizontal = 16.dp)) {
                         ThirdPartyAccounts()
+                    }
+
+                    /*
+                     * 会员共享与一起听是两套：这里只共享「取流权限」，供方生成一次性分享码，
+                     * 受方领取后 VIP 歌曲由网关用供方的凭据换地址，cookie 不出网关。
+                     */
+                    Spacer(Modifier.height(22.dp))
+                    SectionHeader("会员共享", modifier = Modifier.padding(start = 22.dp))
+                    SakuraCard(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        SettingRow(
+                            title = "分享码与借用",
+                            subtitle = "借出或借用会员，只共享取流权限",
+                            onClick = navigator::openVipShare,
+                            trailing = {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                        )
                     }
 
                     Spacer(Modifier.height(22.dp))

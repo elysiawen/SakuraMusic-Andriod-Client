@@ -453,6 +453,13 @@ data class DirectStream(
     val headers: Map<String, String> = emptyMap(),
 )
 
+/** 播放地址用的是别人分享的会员时，说明是谁分享的。 */
+@Serializable
+data class PlaySharedBy(
+    val userId: String = "",
+    val name: String = "",
+)
+
 @Serializable
 data class PlayResolveResult(
     /** 网关代理地址（相对路径），字节经服务器转发。 */
@@ -470,6 +477,8 @@ data class PlayResolveResult(
     val trial: Boolean = false,
     /** 直连地址：客户端自己向 CDN 取流，服务器不占音频带宽。 */
     val direct: DirectStream? = null,
+    /** 有值表示这条地址用的是别人分享的会员。 */
+    val sharedBy: PlaySharedBy? = null,
 ) {
     /** 实际拿到的档位；网关没给或认不出时为 null（那就别显示「当前音质」）。 */
     val effectiveQuality: Quality? get() = Quality.fromIdOrNull(actualQuality)
@@ -552,6 +561,61 @@ data class ServerCredentialItem(
 
 @Serializable
 data class CredentialListResponse(val items: List<ServerCredentialItem> = emptyList())
+
+/* ------------------------------ 账号级会员共享 ------------------------------ */
+
+/** 分享关系里出现的另一个账号（昵称可能为空，展示时退回用户名）。 */
+@Serializable
+data class VipShareUser(
+    val userId: String = "",
+    val username: String = "",
+    val nickname: String = "",
+    val avatar: String? = null,
+) {
+    val displayName: String get() = nickname.trim().ifEmpty { username }
+}
+
+/** 一次性分享码；code 明文只在生成响应里出现一次。 */
+@Serializable
+data class VipShareInvite(
+    val id: String = "",
+    val platform: Platform = Platform.UNKNOWN,
+    val createdAt: String = "",
+    val expiresAt: String = "",
+)
+
+/**
+ * 一条已经生效的分享关系。
+ *
+ * `outgoing` 里 [user] 是受方（用我会员的人），`incoming` 里 [user] 是供方（我在借的人）。
+ */
+@Serializable
+data class VipShareGrant(
+    val id: String = "",
+    val platform: Platform = Platform.UNKNOWN,
+    val createdAt: String = "",
+    val user: VipShareUser = VipShareUser(),
+)
+
+@Serializable
+data class VipShareListResponse(
+    /** 我生成的、还没被领取的分享码。 */
+    val invites: List<VipShareInvite> = emptyList(),
+    /** 我把会员分享给了谁。 */
+    val outgoing: List<VipShareGrant> = emptyList(),
+    /** 我在借谁的会员。 */
+    val incoming: List<VipShareGrant> = emptyList(),
+)
+
+@Serializable
+data class VipShareInviteResponse(
+    val invite: VipShareInvite = VipShareInvite(),
+    /** 明文分享码，只出现这一次。 */
+    val code: String = "",
+)
+
+@Serializable
+data class VipShareClaimResponse(val share: VipShareGrant = VipShareGrant())
 
 /* ------------------------------ 简单响应 ------------------------------ */
 

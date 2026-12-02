@@ -35,6 +35,9 @@ import com.sakura.music.data.model.TrackDetail
 import com.sakura.music.data.model.TrackListResponse
 import com.sakura.music.data.model.UnifiedTrack
 import com.sakura.music.data.model.UserResponse
+import com.sakura.music.data.model.VipShareClaimResponse
+import com.sakura.music.data.model.VipShareInviteResponse
+import com.sakura.music.data.model.VipShareListResponse
 import com.sakura.music.data.room.CreateRoomBody
 import com.sakura.music.data.room.DeviceIdBody
 import com.sakura.music.data.room.FetchSourceBody
@@ -195,6 +198,51 @@ class SakuraApi(
             },
         )
 
+    /* ------------------------------ 账号级会员共享 ------------------------------ */
+
+    /** 会员共享总览：待领取的分享码、我分享给谁、我在借谁的。 */
+    suspend fun vipShares(): VipShareListResponse =
+        client.request("GET", "/api/vip-shares", VipShareListResponse.serializer())
+
+    /**
+     * 生成一次性分享码。
+     *
+     * 只有凭据「保存到服务器」的平台能生成；只在本机的凭据网关拿不到，会返回
+     * `credential_not_on_server`。[VipShareInviteResponse.code] 明文只出现这一次。
+     */
+    suspend fun createVipShareInvite(platform: Platform): VipShareInviteResponse =
+        client.request(
+            method = "POST",
+            path = "/api/vip-shares/invites",
+            deserializer = VipShareInviteResponse.serializer(),
+            body = buildJsonObject { put("platform", platform.id) },
+        )
+
+    /** 撤销一个还没被领取的分享码。 */
+    suspend fun deleteVipShareInvite(id: String): OkResponse =
+        client.request(
+            method = "DELETE",
+            path = "/api/vip-shares/invites/${encode(id)}",
+            deserializer = OkResponse.serializer(),
+        )
+
+    /** 领取别人的分享码，返回生效的分享关系（带供方账号）。 */
+    suspend fun claimVipShare(code: String): VipShareClaimResponse =
+        client.request(
+            method = "POST",
+            path = "/api/vip-shares/claim",
+            deserializer = VipShareClaimResponse.serializer(),
+            body = buildJsonObject { put("code", code) },
+        )
+
+    /** 停用一条分享关系（供方撤销分享，或受方不再借用）。 */
+    suspend fun deleteVipShare(id: String): OkResponse =
+        client.request(
+            method = "DELETE",
+            path = "/api/vip-shares/${encode(id)}",
+            deserializer = OkResponse.serializer(),
+        )
+
     /* ------------------------------ 音乐 ------------------------------ */
 
     /**
@@ -238,7 +286,15 @@ class SakuraApi(
         cacheTtlMillis = lyricTtlMillis(),
     )
 
-    suspend fun resolvePlay(platform: Platform, id: String, quality: Quality): PlayResolveResult =
+    suspend fun resolvePlay(
+        platform: Platform,
+        id: String,
+        quality: Quality,
+        /** 曲目是否会员专享；null 表示不知道，不把这个字段发出去。 */
+        vip: Boolean? = null,
+        /** 借用会员的策略：`auto` / `shared` / `own`。 */
+        shareMode: String? = null,
+    ): PlayResolveResult =
         client.request(
             method = "POST",
             path = "/api/play/resolve",
@@ -247,6 +303,8 @@ class SakuraApi(
                 put("platform", platform.id)
                 put("id", id)
                 put("quality", json.encodeToJsonElement(QualitySerializer, quality))
+                vip?.let { put("vip", it) }
+                shareMode?.let { put("shareMode", it) }
             },
         )
 
