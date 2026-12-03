@@ -1253,6 +1253,19 @@ class PlaybackCenter(
         }
     }
 
+    /**
+     * 后台线程请求结束私人电台。
+     *
+     * [stopRadio] 会碰 `MediaController`，只能在主线程执行；跟随 / 接管都跑在
+     * `Dispatchers.Default`，直接调会抛 IllegalStateException（与进度采样那次闪退同源）。
+     * 投递到主线程即可：调用方紧接着的 `playDirect` 也在主线程排队，顺序仍是
+     * 「先停电台、再装队列」。远程跟随 / 接管不弹「已退出私人电台」提示，
+     * 与 Web / 桌面端的静默处理保持一致。
+     */
+    fun stopRadioOnMain() {
+        mainScope.launch { stopRadio(announce = false) }
+    }
+
     /** 平台开关在别处变了（含云端配置同步回来）：切回主线程再判定，避免跨线程读电台状态。 */
     fun onPlatformPrefsChanged() {
         mainScope.launch { stopRadioIfBlocked() }

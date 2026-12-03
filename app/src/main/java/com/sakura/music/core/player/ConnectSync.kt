@@ -303,7 +303,7 @@ class ConnectSync(
         if (reportedAtMono == 0L) return
 
         val now = SystemClock.elapsedRealtime()
-        val actual = playback.state.value.positionMs / 1000.0
+        val actual = playback.currentPositionMs() / 1000.0
         val expected = reportedPositionSec + (now - reportedAtMono) / 1000.0
         if (abs(actual - expected) <= DRIFT_THRESHOLD_SECONDS) return
 
@@ -419,11 +419,11 @@ class ConnectSync(
             // 对方要求本机跟随它。发起方（`from`）就是要跟随的对象——
             // 「让谁跟随谁」这个意图没法靠广播推断，只能有人明确要求一次。
             // 注意请求方不因此获得任何持久权限：随时可以自己停掉（unfollow 或本机操作）。
-            // 若请求会构成互指（它正跟着我），拒绝即可——它看 following 没变，
-            // 自然知道这台设备没接受。
-            "follow" -> if (canFollow(event.from)) startFollow(event.from, nameOf(event.from))
+            // 若会构成互指，startFollow 会先请对方停止（与 Web/桌面端一致）。
+            "follow" -> if (event.from.isNotEmpty()) startFollow(event.from, nameOf(event.from))
 
-            "unfollow" -> stopFollow()
+            // 只清理「跟着这个发起方」的那条关系：别人的过期 unfollow 不该误伤当前目标。
+            "unfollow" -> if (event.from.isEmpty() || _following.value?.deviceId == event.from) stopFollow()
 
             "transfer" -> event.transferPayload()?.let(::loadAndPlay)
 
@@ -526,6 +526,9 @@ class ConnectSync(
             0L
         }
         // 直接驱动：接管 / 交接是设备之间的事，不该被本机所在的房间拦下来改成「点歌」。
+        // 换队列前先结束私人电台：否则续播会继续往被跟随的队列后面追加，
+        // 播放模式也还按电台算。Web / 桌面端在 `playTrack` 里做的是同一件事。
+        playback.stopRadioOnMain()
         playback.playDirect(tracks, index, startMs)
         // 回程到了：正等着的 [requestTakeOver] 靠它判成功。
         transferSeq.incrementAndGet()
@@ -719,7 +722,18 @@ class ConnectSync(
          * 同时驱动同一个播放器（入房时已经停过一次跟随，这里堵的是事后重新点的那一下）。
          */
         if (roomSeat()) return
-        if (!canFollow(deviceId)) return
+        // 与 Web/桌面端一致：目标自己也在跟别人时直接跟到链尾，少一跳镜像。
+        val sourceId = resolveFollowSource(deviceId)
+        if (sourceId == client.deviceId) return
+        /*
+         * 防循环：源头正在跟随本机的话，先请它停止。双向互跟没有权威，
+         * 两边只会用速率互相拖拽，永远稳不下来。
+         */
+        val source = client.devices.value.firstOrNull { it.deviceId == sourceId }
+        if (source?.state?.following == client.deviceId) {
+            scope.launch { remote(sourceId, "unfollow") }
+        }
+        val sourceName = if (sourceId == deviceId) name else source?.name ?: name
         synchronized(followLock) {
             followMissingSinceMono = 0L
             followAnchor = null
@@ -728,7 +742,7 @@ class ConnectSync(
             // 刚开始跟随也是一次「起播」：本地可能还在半路，给一段更紧的对齐窗口。
             settleUntilMono = SystemClock.elapsedRealtime() + FOLLOW_SETTLE_MS
             settleSeeks = 0
-            _following.value = FollowTarget(deviceId, name)
+            _following.value = FollowTarget(sourceId, sourceName)
             // 先把时钟校准起来、再钉锚点：第一个节拍就可能用到目标进度。
             updateFollowAnchor(client.devices.value)
             // 立刻对一次账，不用干等下一个 devices 事件。
@@ -738,16 +752,29 @@ class ConnectSync(
     }
 
     /**
-     * 这条跟随关系能不能建立。
+     * 目标自己也在跟随别人时，把目标挪到链尾的源头。
      *
-     * 禁的是**直接互指**：它跟着我、我又跟着它，就是两台镜像输出互相镜像——没有源头，
-     * 只会互相拖拽（双方都在用速率追赶对方，永远稳不下来）。链式（C 跟随 A、A 跟随 B）
-     * 不在此列：那是多人看一台，语义没问题。
+     * 与 Web/桌面端的 `resolveFollowSource` 同一套规则：链尾找不到、或已经绕回圈里，
+     * 就停在当前这台。跟着「正在跟随别人」的设备播放会多一跳镜像，误差逐级叠加。
+     *
+     * 成环时停在**最初请求的那台**（`id`）：停在环上前一台的话，下一个节拍会从新的
+     * 当前设备再算一遍而得到另一个答案，目标会在环上来回跳，并持续触发上报。
      */
-    private fun canFollow(deviceId: String): Boolean {
-        if (deviceId == client.deviceId) return false
-        val target = client.devices.value.firstOrNull { it.deviceId == deviceId } ?: return true
-        return target.state?.following != client.deviceId
+    private fun resolveFollowSource(
+        id: String,
+        devices: List<DeviceView> = client.devices.value,
+    ): String {
+        if (id == client.deviceId) return id
+        val seen = mutableSetOf(client.deviceId, id)
+        var current = id
+        while (true) {
+            val next = devices.firstOrNull { it.deviceId == current }?.state?.following
+                ?: return current
+            if (next in seen) return id
+            if (devices.none { it.deviceId == next }) return current
+            seen += next
+            current = next
+        }
     }
 
     fun stopFollow() {
@@ -843,8 +870,19 @@ class ConnectSync(
     }
 
     private fun syncFollowLocked(devices: List<DeviceView>) {
-        val target = _following.value ?: return
-        val device = devices.firstOrNull { it.deviceId == target.deviceId }
+        val requested = _following.value ?: return
+        /*
+         * 目标自己也在跟随别人时，跟着它只是多一跳镜像。Web / 桌面端每个节拍都会顺着
+         * `following` 链重定源头，这里保持一致：源头中途换了人也能自动跟上。
+         */
+        val targetId = resolveFollowSource(requested.deviceId, devices)
+        if (targetId != requested.deviceId) {
+            _following.value = FollowTarget(
+                targetId,
+                devices.firstOrNull { it.deviceId == targetId }?.name ?: requested.name,
+            )
+        }
+        val device = devices.firstOrNull { it.deviceId == targetId }
         if (device == null) {
             /*
              * 目标不在列表里：先别急着收手。
@@ -880,13 +918,22 @@ class ConnectSync(
             switchingAtMono = now
             // 跟随是**单向镜像**，本身就是"把队列装进播放器"，走直接通道。
             // 起播位置必须跟着 setMediaItems 一起给出（见 playDirect 的注释）。
-            playback.playDirect(listOf(rebuilt), 0, followPositionMs(state, summary.key))
+            // 与 Web / 桌面端一致：换队列前先结束私人电台，别让续播往跟随队列后面追加。
+            playback.stopRadioOnMain()
+            val startAt = followPositionMs(state, summary.key)
+            playback.playDirect(listOf(rebuilt), 0, startAt)
             if (!state.playing) playback.pause()
             playback.resetPlaybackSpeed()
             // 起播残差常落在 120~800ms：开一段稳定窗口，按实测偏差补 seek。
             settleUntilMono = now + FOLLOW_SETTLE_MS
-            settleSeeks = 1
-            lastFollowSeekAtMono = now
+            // 与 Web / 桌面端一致：起播位置几乎是 0 时不算一次 seek，也不占冷却时间。
+            if (startAt > 500) {
+                settleSeeks = 1
+                lastFollowSeekAtMono = now
+            } else {
+                settleSeeks = 0
+                lastFollowSeekAtMono = 0L
+            }
             return
         }
         switchingTo = null
