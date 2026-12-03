@@ -237,6 +237,17 @@ class PlaybackCenter(
     }
 
     private var controller: MediaController? = null
+
+    /**
+     * 主线程高频采样的播放器进度。
+     *
+     * `MediaController` 只能在创建它的线程（主线程）访问；上报与跟随跑在后台线程，
+     * 直接读 `controller.currentPosition` 会抛 IllegalStateException（登录后闪退的根因）。
+     * 这里由主线程每 [PRECISION_TICK_MS] 采一次，后台只读这个 volatile 缓存。
+     */
+    @Volatile
+    private var precisePositionMs = 0L
+    private var precisionJob: Job? = null
     private var quality: Quality = Quality.Default
     private var preferredPlatform: Platform? = null
     private var pollJob: Job? = null
@@ -353,9 +364,11 @@ class PlaybackCenter(
 
     fun attach(controller: MediaController?) {
         mainScope.launch {
+            precisionJob?.cancel()
             this@PlaybackCenter.controller?.removeListener(listener)
             this@PlaybackCenter.controller = controller
             if (controller == null) {
+                precisePositionMs = 0L
                 _state.value = PlaybackState()
                 return@launch
             }
@@ -373,6 +386,8 @@ class PlaybackCenter(
             syncQueue()
             syncFlags()
             _state.update { it.copy(positionMs = controller.currentPosition.coerceAtLeast(0L)) }
+            precisePositionMs = controller.currentPosition.coerceAtLeast(0L)
+            startPrecisionTicker(controller)
             restoreSession()
             startPolling()
         }
@@ -544,6 +559,27 @@ class PlaybackCenter(
                 // maybeRefill 里挡着，400ms 一拍不会打出并发请求。
                 maybeRefill()
                 delay(400)
+            }
+        }
+    }
+
+    /**
+     * 主线程采样播放器进度，供后台线程读取。
+     *
+     * 只在主线程碰 `MediaController`；频率比 400ms 的界面轮询高，上报和跟随算偏差时
+     * 不会因为拿到旧进度而多出几百毫秒误差。控制器还没 prepare 时沿用现有位置，
+     * 避免把恢复出来的现场进度抹成 0。
+     */
+    private fun startPrecisionTicker(active: MediaController) {
+        precisionJob?.cancel()
+        precisionJob = mainScope.launch {
+            while (true) {
+                // 控制器可能在上一次采样后被释放：读失败就退回轮询值，别让异常把主线程带崩。
+                precisePositionMs = runCatching {
+                    if (active.playbackState == Player.STATE_IDLE) _state.value.positionMs
+                    else active.currentPosition.coerceAtLeast(0L)
+                }.getOrDefault(_state.value.positionMs)
+                delay(PRECISION_TICK_MS)
             }
         }
     }
@@ -758,6 +794,8 @@ class PlaybackCenter(
         val index = startIndex.coerceIn(0, tracks.size - 1)
         if (blockedByWifiOnly(tracks[index])) return
         val startAt = startPositionMs.coerceAtLeast(0L)
+        // 换队列时旧进度立刻作废：别让跟随在装载完成前拿上一首的位置算偏差。
+        precisePositionMs = startAt
         mainScope.launch {
             val active = controller ?: return@launch
             _state.update {
@@ -1033,11 +1071,12 @@ class PlaybackCenter(
      * `_state.positionMs` 由 400ms 一次的轮询刷新，上报与跟随比对直接用它会多出最多
      * 400ms 误差；这里直接读控制器，拿到的是此刻的时钟。
      */
-    fun currentPositionMs(): Long =
-        controller?.currentPosition?.coerceAtLeast(0L) ?: _state.value.positionMs
+    fun currentPositionMs(): Long = precisePositionMs
 
     fun seekTo(positionMs: Long) {
         val target = positionMs.coerceAtLeast(0L)
+        // 先把缓存更新掉：等主线程真正 seek 完再刷新会有几十毫秒的旧值。
+        precisePositionMs = target
         mainScope.launch {
             controller?.let { seekLocal(it, target) }
             _state.update { it.copy(positionMs = target) }
@@ -1519,6 +1558,9 @@ class PlaybackCenter(
 
 /** 轮询是 400ms 一次，这个数对应「大约每 15 秒把进度写一次本地」。 */
 private const val PERSIST_EVERY_TICKS = 37
+
+/** 精确进度的采样间隔：主线程读控制器后缓存给后台线程用。 */
+private const val PRECISION_TICK_MS = 100L
 
 /** 跟随调速的允许范围。实际只在 1±0.05 上用，这里兜个底，防止意外的值灌进来。 */
 private const val MIN_PLAYBACK_SPEED = 0.5f
