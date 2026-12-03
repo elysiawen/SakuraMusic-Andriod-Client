@@ -334,8 +334,7 @@ private fun AccountHeader(user: PublicUser) {
  * 第三方账号：**只读**展示这个账号绑定了什么。
  *
  * 绑定 / 解绑的扫码流程只在网页端与桌面端提供，这里不摆入口，只把结果列出来：
- * - 「存到服务器」的凭据：带头像、昵称与登录方式，各端通用；
- * - 「仅本机」的凭据：只认这台设备的请求头，看不到账号信息，如实说明；
+ * - 已绑定的凭据：带头像、昵称与登录方式；
  * - 没绑的平台：一行「未绑定」。
  */
 @Composable
@@ -354,11 +353,6 @@ private fun ThirdPartyAccounts() {
         result
             .onSuccess { serverItems = it.items }
             .onFailure { failed = true }
-    }
-
-    // 本机凭据只有 Cookie、没有账号信息；读一次即可——在这一页上它不会变。
-    val localBound = remember {
-        Platform.entries.filter { it.isKnown }.associateWith { container.localCredentials.cookieOf(it) != null }
     }
 
     when {
@@ -384,9 +378,7 @@ private fun ThirdPartyAccounts() {
 
         else -> {
             val known = Platform.entries.filter { it.isKnown }
-            val anyBound = known.any { platform ->
-                serverItems.any { it.platform == platform } || localBound[platform] == true
-            }
+            val anyBound = known.any { platform -> serverItems.any { it.platform == platform } }
             if (!anyBound && !loading) {
                 Text(
                     text = "还没有绑定第三方音乐账号。",
@@ -399,20 +391,17 @@ private fun ThirdPartyAccounts() {
                 ThirdPartyAccountRow(
                     platform = platform,
                     server = serverItems.firstOrNull { it.platform == platform },
-                    localOnly = serverItems.none { it.platform == platform } &&
-                        localBound[platform] == true,
                 )
             }
         }
     }
 }
 
-/** 一个平台一行：服务器凭据显示账号，「仅本机」只说明来源，没绑就是「未绑定」。 */
+/** 一个平台一行：有服务器凭据就显示账号，没绑就是「未绑定」。 */
 @Composable
 private fun ThirdPartyAccountRow(
     platform: Platform,
     server: ServerCredentialItem?,
-    localOnly: Boolean,
 ) {
     Row(
         modifier = Modifier
@@ -476,7 +465,7 @@ private fun ThirdPartyAccountRow(
                 }
             }
             Text(
-                text = thirdPartySubtitle(platform = platform, server = server, localOnly = localOnly),
+                text = thirdPartySubtitle(platform = platform, server = server),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -484,12 +473,11 @@ private fun ThirdPartyAccountRow(
     }
 }
 
-/** 一行副标题：平台名 + 登录方式 + 凭据存在哪 / 还管不管用。 */
+/** 一行副标题：平台名 + 登录方式 + 还管不管用。 */
 @Composable
 private fun thirdPartySubtitle(
     platform: Platform,
     server: ServerCredentialItem?,
-    localOnly: Boolean,
 ): String = buildString {
     append(server?.platformLabel?.takeIf { it.isNotBlank() } ?: platform.label)
     when {
@@ -501,8 +489,6 @@ private fun thirdPartySubtitle(
             append(if (server.status == "invalid") " · 凭据已失效" else " · 已保存到服务器")
             formatPlayedAt(server.updatedAt)?.let { append(" · 更新于 $it") }
         }
-
-        localOnly -> append(" · 仅本机凭据，看不到账号信息")
 
         else -> append(" · 未绑定")
     }

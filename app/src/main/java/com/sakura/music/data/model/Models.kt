@@ -546,12 +546,11 @@ data class AccountProfile(
     val login: String? = null,
 )
 
-/** 服务端加密保存的一条第三方凭据（「仅本机」模式的不在其中）。 */
+/** 服务端加密保存的一条第三方凭据。 */
 @Serializable
 data class ServerCredentialItem(
     val platform: Platform = Platform.UNKNOWN,
     val platformLabel: String = "",
-    val mode: String = "server",
     val profile: AccountProfile = AccountProfile(),
     /** `active` = 可用；`invalid` = 上游不认了，要重新扫码。 */
     val status: String = "",

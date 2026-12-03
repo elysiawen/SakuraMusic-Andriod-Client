@@ -97,10 +97,6 @@ fun VipShareScreen(navigator: SakuraNavigator) {
     var freshInvites by remember { mutableStateOf<Map<Platform, VipShareInviteResponse>>(emptyMap()) }
     var modeSheetFor by remember { mutableStateOf<Platform?>(null) }
 
-    // 「仅本机」凭据只有这台设备有，网关拿不到，不能用来生成分享码。
-    val localBound = remember {
-        Platform.known.filter { container.localCredentials.cookieOf(it) != null }.toSet()
-    }
     val modes by container.settings.vipShareModes
         .collectAsStateWithLifecycle(initialValue = emptyMap())
 
@@ -272,7 +268,6 @@ fun VipShareScreen(navigator: SakuraNavigator) {
                             SharePlatformRow(
                                 platform = platform,
                                 server = credentials.firstOrNull { it.platform == platform },
-                                localOnly = platform in localBound,
                                 fresh = freshInvites[platform],
                                 pendingInvites = shares.invites.count { it.platform == platform },
                                 busy = busy,
@@ -467,7 +462,6 @@ fun VipShareScreen(navigator: SakuraNavigator) {
 private fun SharePlatformRow(
     platform: Platform,
     server: ServerCredentialItem?,
-    localOnly: Boolean,
     fresh: VipShareInviteResponse?,
     pendingInvites: Int,
     busy: Boolean,
@@ -480,7 +474,7 @@ private fun SharePlatformRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(text = platform.label, style = MaterialTheme.typography.bodyLarge)
                 Text(
-                    text = platformShareHint(platform, server, localOnly),
+                    text = platformShareHint(platform, server),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -591,9 +585,7 @@ private fun serverUsable(server: ServerCredentialItem?): Boolean =
 private fun platformShareHint(
     platform: Platform,
     server: ServerCredentialItem?,
-    localOnly: Boolean,
 ): String = when {
-    server == null && localOnly -> "凭据仅保存在本机，需在网页端改为保存到服务器后才能分享"
     server == null -> "未绑定${platform.label}账号，无法分享"
     server.status == "invalid" -> "服务器凭据已失效，请重新绑定"
     else -> "使用服务器保存的凭据生成；分享码只能被领取一次"
@@ -602,9 +594,6 @@ private fun platformShareHint(
 /** 网关的业务错误码 → 能直接展示的中文（其余交给通用翻译）。 */
 private fun vipShareError(error: Throwable): String =
     when ((error as? ApiException)?.code) {
-        "credential_not_on_server" ->
-            "该平台的凭据只保存在本机，需在网页端改为保存到服务器后才能生成分享码"
-
         "vip_share_exists" -> "你已经在借用该平台的会员，请先停用现有的借用"
         "vip_share_self" -> "不能领取自己生成的分享码"
         "vip_share_invite_expired" -> "分享码已过期，请让对方重新生成"

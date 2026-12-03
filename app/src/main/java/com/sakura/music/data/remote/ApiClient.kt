@@ -23,7 +23,6 @@ import java.io.IOException
  *
  * 三件事都收在这里，避免每个调用点各写一遍：
  * - 会话 Cookie 由 [cookieJar] 自动收发（登录后用同一个 jar 的请求天然带登录态）；
- * - 「仅本机」凭据通过 [localCredentialProvider] 挂到 `X-Sakura-Credential`；
  * - 错误统一成 [ApiException]，文案直接来自网关。
  */
 class ApiClient(
@@ -31,7 +30,6 @@ class ApiClient(
     private val client: OkHttpClient,
     private val json: Json,
     private val cookieJar: CookieJar,
-    private val localCredentialProvider: () -> String? = { null },
     /** 会话过期时的回调：集中在一处清理登录态，免得每个调用点各写一遍。 */
     private val onSessionExpired: () -> Unit = {},
 ) {
@@ -79,10 +77,6 @@ class ApiClient(
 
         val url = buildUrl(base, path, query)
         val builder = Request.Builder().url(url)
-
-        localCredentialProvider()?.takeIf { it.isNotBlank() }?.let {
-            builder.header(HEADER_LOCAL_CREDENTIAL, it)
-        }
 
         val payload = body?.let {
             json.encodeToString(JsonElement.serializer(), it).toRequestBody(JSON_MEDIA_TYPE)
@@ -178,8 +172,6 @@ class ApiClient(
     }
 
     companion object {
-        const val HEADER_LOCAL_CREDENTIAL = "X-Sakura-Credential"
-
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         /** DELETE 之类没有请求体的调用要塞一个空体，okhttp 才认。 */

@@ -30,7 +30,6 @@ import com.sakura.music.data.repo.AuthRepository
 import com.sakura.music.data.repo.LibraryRepository
 import com.sakura.music.data.repo.PlatformPrefsRepository
 import com.sakura.music.data.room.RoomCodeStore
-import com.sakura.music.data.session.LocalCredentialStore
 import com.sakura.music.data.session.SakuraCookieJar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -164,9 +163,6 @@ class AppContainer(private val appContext: Context) {
 
     val cookieJar: SakuraCookieJar by lazy { SakuraCookieJar(appContext, json) }
 
-    /** 本机绑定的第三方凭据；Android 端没有绑定界面，但透传链路是通的。 */
-    val localCredentials: LocalCredentialStore by lazy { LocalCredentialStore(appContext, json) }
-
     val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .cookieJar(cookieJar)
@@ -254,7 +250,6 @@ class AppContainer(private val appContext: Context) {
             client = okHttpClient,
             json = json,
             cookieJar = cookieJar,
-            localCredentialProvider = { localCredentials.headerValue() },
             // 会话过期只在一处清理，免得每个调用点各写一遍。
             onSessionExpired = { authRepository.onSessionExpired() },
         )

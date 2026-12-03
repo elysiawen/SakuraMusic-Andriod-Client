@@ -62,8 +62,7 @@ import kotlinx.serialization.json.put
  *
  * 扫码绑定那一组接口（`/api/bind` 与写操作的 `/api/credentials`）刻意没有实现：那套流程请走
  * 网页端或桌面端。只读的凭据列表（[serverCredentials]）是实现的——账户中心要展示
- * 「绑定了什么」。[com.sakura.music.data.session.LocalCredentialStore] 仍然会在请求上带上
- * 本机凭据，所以「在别处绑成本机模式」的用户在这里照样能用。
+ * 「绑定了什么」。
  */
 class SakuraApi(
     private val client: ApiClient,
@@ -115,8 +114,6 @@ class SakuraApi(
 
     /**
      * 服务端加密保存的第三方凭据列表（账户中心展示「绑定了什么」）。
-     *
-     * 「仅本机」模式的凭据不在其中——那份只在绑定它的那台设备上，别处看不到。
      */
     suspend fun serverCredentials(): CredentialListResponse =
         client.request("GET", "/api/credentials", CredentialListResponse.serializer())
@@ -228,8 +225,8 @@ class SakuraApi(
     /**
      * 生成一次性分享码。
      *
-     * 只有凭据「保存到服务器」的平台能生成；只在本机的凭据网关拿不到，会返回
-     * `credential_not_on_server`。[VipShareInviteResponse.code] 明文只出现这一次。
+     * 只有绑定了平台账号（凭据保存在服务器）的平台能生成。
+     * [VipShareInviteResponse.code] 明文只出现这一次。
      */
     suspend fun createVipShareInvite(platform: Platform): VipShareInviteResponse =
         client.request(
@@ -614,8 +611,7 @@ class SakuraApi(
      * 借对方的会员取一条播放地址。
      *
      * 解析在**服务端**完成：它拿权益提供方存在服务器上的凭据换出 CDN 直链，
-     * 本机只拿到地址，全程不接触凭据。对方用「仅本机」凭据时服务端拿不到，
-     * 会返回 `credential_not_on_server`，调用方据此提示用户改设置。
+     * 本机只拿到地址，全程不接触凭据。
      */
     suspend fun fetchRoomSource(
         deviceId: String,
