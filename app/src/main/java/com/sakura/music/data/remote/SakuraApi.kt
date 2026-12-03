@@ -27,6 +27,7 @@ import com.sakura.music.data.model.PreferenceEntry
 import com.sakura.music.data.model.PreferenceListResponse
 import com.sakura.music.data.model.Quality
 import com.sakura.music.data.model.QualitySerializer
+import com.sakura.music.data.model.QrScanResponse
 import com.sakura.music.data.model.RadioBatch
 import com.sakura.music.data.model.RemoveTrackResponse
 import com.sakura.music.data.model.SearchResult
@@ -196,6 +197,26 @@ class SakuraApi(
                 put("oldPassword", oldPassword)
                 put("newPassword", newPassword)
             },
+        )
+
+    /**
+     * 扫一扫登录。
+     *
+     * 手机端只负责「扫描 → 上报 → 确认」，二维码的创建与轮询都在网页 / 桌面端；
+     * scan 先绑定当前账号并返回待登录设备的信息，用户确认后再调 confirm。
+     */
+    suspend fun scanQrLogin(token: String): QrScanResponse =
+        client.request(
+            method = "POST",
+            path = "/api/auth/qr/${encode(token)}/scan",
+            deserializer = QrScanResponse.serializer(),
+        )
+
+    suspend fun confirmQrLogin(token: String): OkResponse =
+        client.request(
+            method = "POST",
+            path = "/api/auth/qr/${encode(token)}/confirm",
+            deserializer = OkResponse.serializer(),
         )
 
     /* ------------------------------ 账号级会员共享 ------------------------------ */

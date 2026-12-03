@@ -11,6 +11,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- 沉浸样式的真实频谱：Visualizer 需要它才能读音频会话，仅本机分析，不录音、不上传。 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 扫一扫登录：手机端扫描网页 / 桌面端的二维码。 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
         android:name=".MusicApp"

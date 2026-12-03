@@ -1,6 +1,7 @@
 package com.sakura.music
 
 import android.content.Context
+import android.os.Build
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import com.sakura.music.core.player.LyricLine
@@ -169,6 +170,19 @@ class AppContainer(private val appContext: Context) {
     val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .cookieJar(cookieJar)
+            /*
+             * 统一客户端标识：后台会话列表靠它一眼分出客户端与平台。
+             * 只改 API client；音频流那个 client 不在这里，避免影响平台 CDN 的校验。
+             */
+            .addInterceptor { chain ->
+                val request = chain.request().newBuilder()
+                    .header(
+                        "User-Agent",
+                        "SakuraMusic/${BuildConfig.VERSION_NAME} (Android; ${Build.VERSION.RELEASE})",
+                    )
+                    .build()
+                chain.proceed(request)
+            }
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)

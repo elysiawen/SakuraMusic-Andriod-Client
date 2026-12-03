@@ -94,6 +94,7 @@ import com.sakura.music.ui.navigation.Routes
 import com.sakura.music.ui.navigation.SakuraNavigator
 import com.sakura.music.ui.screens.account.AccountDetailScreen
 import com.sakura.music.ui.screens.account.AccountScreen
+import com.sakura.music.ui.screens.account.QrScanScreen
 import com.sakura.music.ui.screens.account.VipShareScreen
 import com.sakura.music.ui.screens.collection.CollectionScreen
 import com.sakura.music.ui.screens.home.HomeScreen
@@ -730,6 +731,7 @@ private fun SakuraNavigation(
 
             composable(Routes.ACCOUNT_DETAIL) { AccountDetailScreen(navigator = navigator) }
             composable(Routes.VIP_SHARE) { VipShareScreen(navigator = navigator) }
+            composable(Routes.QR_SCAN) { QrScanScreen(navigator = navigator) }
 
             composable(
                 route = Routes.COLLECTION,

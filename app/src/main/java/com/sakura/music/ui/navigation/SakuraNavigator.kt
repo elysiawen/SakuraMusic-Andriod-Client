@@ -31,6 +31,11 @@ class SakuraNavigator(private val nav: NavHostController) {
         nav.navigate(Routes.VIP_SHARE) { launchSingleTop = true }
     }
 
+    /** 账户资料里的「扫一扫登录」。 */
+    fun openQrScan() {
+        nav.navigate(Routes.QR_SCAN) { launchSingleTop = true }
+    }
+
     fun openCollection(platform: Platform, id: String, kind: CollectionKind, title: String) {
         nav.navigate(Routes.collection(platform, id, kind, title))
     }

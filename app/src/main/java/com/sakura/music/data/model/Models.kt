@@ -625,6 +625,18 @@ data class UserResponse(val user: PublicUser = PublicUser())
 @Serializable
 data class OkResponse(val ok: Boolean = false)
 
+/** 扫一扫登录：手机端扫描后，服务端返回这台待登录设备的信息。 */
+@Serializable
+data class QrDevice(
+    val name: String = "",
+    val userAgent: String = "",
+    val ip: String = "",
+    val createdAt: String = "",
+)
+
+@Serializable
+data class QrScanResponse(val device: QrDevice = QrDevice())
+
 @Serializable
 data class PlaylistResponse(val playlist: Playlist = Playlist())
 

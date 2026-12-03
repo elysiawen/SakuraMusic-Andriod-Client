@@ -21,6 +21,9 @@ object Routes {
     /** 账号级会员共享：从账户资料里的「会员共享」那一行进来。 */
     const val VIP_SHARE = "vip_share"
 
+    /** 扫一扫登录：手机端扫描网页 / 桌面端的二维码，为它授权登录。 */
+    const val QR_SCAN = "qr_scan"
+
     /* ---- 榜单 / 平台歌单 ---- */
 
     const val COLLECTION_ARG_PLATFORM = "platform"

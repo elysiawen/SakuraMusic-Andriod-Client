@@ -139,6 +139,27 @@ fun AccountDetailScreen(navigator: SakuraNavigator) {
                     }
 
                     /*
+                     * 扫一扫登录：网页与桌面端显示二维码，手机端只负责扫描与确认，
+                     * 不提供「手机端发起扫码登录」的入口。
+                     */
+                    Spacer(Modifier.height(22.dp))
+                    SectionHeader("登录授权", modifier = Modifier.padding(start = 22.dp))
+                    SakuraCard(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        SettingRow(
+                            title = "扫一扫登录",
+                            subtitle = "扫描网页或桌面端的二维码，为它授权登录",
+                            onClick = navigator::openQrScan,
+                            trailing = {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                        )
+                    }
+
+                    /*
                      * 第三方账号：**只读展示**绑定了什么。绑定 / 解绑（扫码那一套）只在
                      * 网页端与桌面端提供，这里不重复一套入口，只把结果摆出来。
                      */
