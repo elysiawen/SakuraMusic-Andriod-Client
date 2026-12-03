@@ -1,5 +1,6 @@
 package com.sakura.music.data.connect
 
+import android.os.SystemClock
 import com.sakura.music.data.remote.ApiClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -60,17 +61,22 @@ class ConnectClient(
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
 
     /**
-     * 本机时钟相对服务端的偏移（毫秒）：`服务端时间 - 本机时间`。
+     * 本机时钟相对服务端的偏移（毫秒）：`服务端时间 - 本机单调时钟`。
      *
-     * 推算「对方现在放到哪儿了」是拿本机时间去减服务端盖的 `positionAt`，两台机器的
-     * 时钟差多少，推算就整体偏多少，而且**永远不会自愈**。所以每次广播都重新对一次表。
+     * 用**单调时钟**而不是挂钟：系统校时、睡眠唤醒会让 `System.currentTimeMillis()`
+     * 跳变，那次跳变会被误当成「目标设备瞬间走快/走慢」。映射关系是
+     * `serverTimeNow = elapsedRealtime() + serverOffsetMillis`。
      */
     @Volatile
-    var serverOffsetMillis: Long = 0L
+    var serverOffsetMillis: Long = System.currentTimeMillis() - SystemClock.elapsedRealtime()
         private set
 
     /** 服务端**此刻**的时间（毫秒）。跟随推算用这个，而不是本机挂钟。 */
-    val serverTimeNow: Long get() = System.currentTimeMillis() + serverOffsetMillis
+    val serverTimeNow: Long get() = SystemClock.elapsedRealtime() + serverOffsetMillis
+
+    /** 是否已用往返测量校准过（校准后就不再被单程的 `serverNow` 覆盖）。 */
+    @Volatile
+    private var clockCalibrated = false
 
     /** 收到的控制指令。播放器那边订阅它来执行。 */
     private val _commands = MutableSharedFlow<CommandEvent>(extraBufferCapacity = 16)
@@ -267,10 +273,44 @@ class ConnectClient(
     }
 
     /** 指数退避（1s 起、30s 封顶）。 */
-    /** 用服务端带的时间对一次表。单程延迟只有几毫秒，这个精度够跟随用了。 */
+    /** 用服务端带的时间对一次表。单程延迟只有几毫秒，作为粗校准够用。 */
     private fun syncClock(serverNow: Long?) {
-        if (serverNow == null) return
-        serverOffsetMillis = serverNow - System.currentTimeMillis()
+        if (serverNow == null || clockCalibrated) return
+        serverOffsetMillis = serverNow - SystemClock.elapsedRealtime()
+    }
+
+    /**
+     * 往返对时：连采几次，取 RTT 最小的一条（误差约为 RTT/2）。
+     *
+     * 广播里的 `serverNow` 是单程估算，投递延迟会整体算进偏移；跟随同步恰好卡在
+     * 这个量级上，所以跟随时用这个接口把精度压下去。返回是否采到了有效样本。
+     */
+    suspend fun calibrateClock(samples: Int = CLOCK_SAMPLES): Boolean {
+        var bestRtt = Long.MAX_VALUE
+        var bestOffset = serverOffsetMillis
+        for (i in 0 until samples) {
+            val sentAt = SystemClock.elapsedRealtime()
+            val response = runCatching {
+                // 带一个空对象：这个客户端的 POST 会给空体盖 application/json，
+                // Fastify 对「JSON 内容类型 + 空体」会直接 400。
+                api.request(
+                    method = "POST",
+                    path = "/api/connect/time",
+                    deserializer = ServerTimeResponse.serializer(),
+                    body = JsonObject(emptyMap()),
+                )
+            }.getOrNull() ?: break
+            val receivedAt = SystemClock.elapsedRealtime()
+            val rtt = receivedAt - sentAt
+            if (rtt < bestRtt) {
+                bestRtt = rtt
+                bestOffset = response.serverNow - (sentAt + receivedAt) / 2
+            }
+        }
+        if (bestRtt == Long.MAX_VALUE) return false
+        serverOffsetMillis = bestOffset
+        clockCalibrated = true
+        return true
     }
 
     private fun scheduleRetry() {
@@ -299,8 +339,15 @@ class ConnectClient(
     @Serializable
     private data class OkResponse(val ok: Boolean = false)
 
+    /** `POST /api/connect/time` 的应答。 */
+    @Serializable
+    private data class ServerTimeResponse(val serverNow: Long = 0L)
+
     private companion object {
         const val MAX_RETRY_SECONDS = 30
+
+        /** 对时采样次数：取 RTT 最小的一条。 */
+        const val CLOCK_SAMPLES = 5
 
         /**
          * 服务端心跳是 25 秒一次，这里按协议建议的 60 秒留出余量。

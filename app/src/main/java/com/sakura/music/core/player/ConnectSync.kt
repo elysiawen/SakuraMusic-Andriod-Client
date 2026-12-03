@@ -135,6 +135,39 @@ class ConnectSync(
      */
     private var followMissingSinceMono = 0L
 
+    /**
+     * 跟随目标的进度锚点：收到广播时钉住，之后按单调时钟推进。
+     *
+     * 不用「每次节拍都用挂钟重算」：那会把本机时钟的抖动直接叠进目标进度里，
+     * 正是来回摆动的来源之一。
+     */
+    private var followAnchor: FollowAnchor? = null
+
+    /** 上一次因跟随而 seek 的时刻（单调毫秒）：用于冷却，防 seek 风暴。 */
+    private var lastFollowSeekAtMono = 0L
+
+    /** 起播稳定窗口的截止时刻；窗口内用更小的 seek 阈值。 */
+    private var settleUntilMono = 0L
+
+    /** 本次稳定窗口内已经补过几次 seek。 */
+    private var settleSeeks = 0
+
+    /** 正在装载的目标曲目。播放器装载是异步的，节拍别在完成前重复触发。 */
+    private var switchingTo: String? = null
+    private var switchingAtMono = 0L
+
+    /** 跟随状态由「广播收集」与「250ms 节拍」两个协程驱动，串行化避免重复装载。 */
+    private val followLock = Any()
+
+    private data class FollowAnchor(
+        val deviceId: String,
+        val trackKey: String,
+        val positionMs: Double,
+        val atMono: Long,
+        val playing: Boolean,
+        val durationSec: Double,
+    )
+
     init {
         scope.launch {
             settings.quality.collect { quality.value = it.id }
@@ -205,8 +238,25 @@ class ConnectSync(
         // 跟随：目标那边一动，`devices` 事件就会推过来，照它对一遍账即可。
         scope.launch {
             client.devices.collect { devices ->
+                updateFollowAnchor(devices)
                 syncFollow(devices)
                 pruneRemoteQueues(devices)
+            }
+        }
+
+        // 跟随的本地节拍：广播是稀疏的，两次广播之间目标仍在走。
+        scope.launch {
+            while (true) {
+                delay(FOLLOW_TICK_MS)
+                syncFollow(client.devices.value)
+            }
+        }
+
+        // 跟随期间每 60 秒重新对一次表，抵消晶振漂移。
+        scope.launch {
+            while (true) {
+                delay(CLOCK_REFRESH_MS)
+                if (_following.value != null) client.calibrateClock()
             }
         }
     }
@@ -268,7 +318,8 @@ class ConnectSync(
         return DeviceState(
             track = state.current?.toTrackSummary(),
             playing = state.isPlaying,
-            position = state.positionMs / 1000.0,
+            // 直接读控制器：state.positionMs 由 400ms 轮询刷新，上报会最多差 400ms。
+            position = playback.currentPositionMs() / 1000.0,
             duration = state.durationMs / 1000.0,
             volume = state.volume.toDouble(),
             quality = quality.value,
@@ -669,10 +720,21 @@ class ConnectSync(
          */
         if (roomSeat()) return
         if (!canFollow(deviceId)) return
-        followMissingSinceMono = 0L
-        _following.value = FollowTarget(deviceId, name)
-        // 立刻对一次账，不用干等下一个 devices 事件。
-        syncFollow(client.devices.value)
+        synchronized(followLock) {
+            followMissingSinceMono = 0L
+            followAnchor = null
+            lastFollowSeekAtMono = 0L
+            switchingTo = null
+            // 刚开始跟随也是一次「起播」：本地可能还在半路，给一段更紧的对齐窗口。
+            settleUntilMono = SystemClock.elapsedRealtime() + FOLLOW_SETTLE_MS
+            settleSeeks = 0
+            _following.value = FollowTarget(deviceId, name)
+            // 先把时钟校准起来、再钉锚点：第一个节拍就可能用到目标进度。
+            updateFollowAnchor(client.devices.value)
+            // 立刻对一次账，不用干等下一个 devices 事件。
+            syncFollowLocked(client.devices.value)
+        }
+        scope.launch { client.calibrateClock() }
     }
 
     /**
@@ -690,8 +752,15 @@ class ConnectSync(
 
     fun stopFollow() {
         if (_following.value == null) return
-        followMissingSinceMono = 0L
-        _following.value = null
+        synchronized(followLock) {
+            followMissingSinceMono = 0L
+            followAnchor = null
+            lastFollowSeekAtMono = 0L
+            switchingTo = null
+            settleUntilMono = 0L
+            settleSeeks = 0
+            _following.value = null
+        }
         // 收尾：留着调速会得到一个「莫名快慢几个百分点」的播放器。
         playback.resetPlaybackSpeed()
     }
@@ -705,12 +774,75 @@ class ConnectSync(
             ?: "另一台设备"
 
     /**
+     * 收到广播时给跟随目标钉一个锚点。
+     *
+     * 之后的本地节拍用 `锚点位置 + 单调流逝时间` 推进，而不是每次都用挂钟重算。
+     */
+    private fun updateFollowAnchor(devices: List<DeviceView>) {
+        synchronized(followLock) { updateFollowAnchorLocked(devices) }
+    }
+
+    private fun updateFollowAnchorLocked(devices: List<DeviceView>) {
+        val targetId = _following.value?.deviceId
+        if (targetId == null) {
+            followAnchor = null
+            return
+        }
+        val state = devices.firstOrNull { it.deviceId == targetId }?.state
+        val track = state?.track
+        if (state == null || track == null) {
+            followAnchor = null
+            return
+        }
+
+        val at = SystemClock.elapsedRealtime()
+        val base = if (state.playing) {
+            val positionAt = state.positionAt ?: client.serverTimeNow
+            state.position + ((client.serverTimeNow - positionAt) / 1000.0).coerceAtLeast(0.0)
+        } else {
+            state.position
+        }
+        val position = if (state.duration > 0) base.coerceAtMost(state.duration) else base
+        followAnchor = FollowAnchor(
+            deviceId = targetId,
+            trackKey = track.key,
+            positionMs = position.coerceAtLeast(0.0) * 1000.0,
+            atMono = at,
+            playing = state.playing,
+            durationSec = state.duration,
+        )
+    }
+
+    /** 目标此刻的进度（毫秒）：从锚点按单调时钟推进；没有锚点时退回逐次推算。 */
+    private fun followPositionMs(state: DeviceState, trackKey: String): Long {
+        val anchor = followAnchor
+        if (anchor != null &&
+            anchor.trackKey == trackKey &&
+            anchor.deviceId == _following.value?.deviceId
+        ) {
+            val advanced = if (anchor.playing) {
+                anchor.positionMs + (SystemClock.elapsedRealtime() - anchor.atMono)
+            } else {
+                anchor.positionMs
+            }
+            val limit = anchor.durationSec * 1000.0
+            val clamped = if (limit > 0) advanced.coerceAtMost(limit) else advanced
+            return clamped.coerceAtLeast(0.0).toLong()
+        }
+        return livePositionMs(state)
+    }
+
+    /**
      * 把本机对齐到跟随目标。
      *
      * 做成**单向镜像**：本机的传输控制不转发给对方（协议也是这么建议的）。这样不必去拦
      * 播放条上的每个按钮，用户想自己控制时先停止跟随即可，语义清楚。
      */
     private fun syncFollow(devices: List<DeviceView>) {
+        synchronized(followLock) { syncFollowLocked(devices) }
+    }
+
+    private fun syncFollowLocked(devices: List<DeviceView>) {
         val target = _following.value ?: return
         val device = devices.firstOrNull { it.deviceId == target.deviceId }
         if (device == null) {
@@ -732,16 +864,32 @@ class ConnectSync(
         val state = device.state ?: return
         val summary = state.track ?: return
         val local = playback.state.value
+        val now = SystemClock.elapsedRealtime()
+
+        // 装载是异步的：同一首还在装载时别让 250ms 节拍重复触发；超时则允许重试。
+        if (switchingTo != null && now - switchingAtMono > FOLLOW_SWITCH_TIMEOUT_MS) {
+            switchingTo = null
+        }
 
         if (local.current?.key != summary.key) {
+            if (switchingTo == summary.key) return
             // 曲目不同：用 `sources` 重建它正放着的那首，并从同一个进度起播。
             // 重建不出来（对方没带 sources）只能不动——这正是协议要求 sources 的原因。
             val rebuilt = summary.toUnifiedTrack() ?: return
+            switchingTo = summary.key
+            switchingAtMono = now
             // 跟随是**单向镜像**，本身就是"把队列装进播放器"，走直接通道。
-            playback.playDirect(listOf(rebuilt), 0, livePositionMs(state))
+            // 起播位置必须跟着 setMediaItems 一起给出（见 playDirect 的注释）。
+            playback.playDirect(listOf(rebuilt), 0, followPositionMs(state, summary.key))
             if (!state.playing) playback.pause()
+            playback.resetPlaybackSpeed()
+            // 起播残差常落在 120~800ms：开一段稳定窗口，按实测偏差补 seek。
+            settleUntilMono = now + FOLLOW_SETTLE_MS
+            settleSeeks = 1
+            lastFollowSeekAtMono = now
             return
         }
+        switchingTo = null
 
         // 同一首：先对齐播放态。
         if (state.playing != local.isPlaying) {
@@ -752,24 +900,51 @@ class ConnectSync(
          * 再看进度，按代价从低到高分三段（协议 7.5「把偏差压到最小」）：
          *
          * - 大偏差：seek 过去，并复位速率——跳完就是准的；
-         * - 小偏差：用 ±5% 的速率去追（每秒追回约 50 毫秒），听感上几乎察觉不到，
-         *   比 seek 便宜得多（seek 要重新缓冲，会卡一下）；
-         * - 够准：速率复位。
+         * - 小偏差：比例速率微调，每秒追回一点，听感上几乎察觉不到；
+         * - 够准（死区）：速率复位。
          *
-         * 别指望零延迟：各端独立缓冲、独立解码，又没有共享时钟，实际能稳在 ±100~300 毫秒。
+         * 速率每个节拍按当前偏差重算，偏差一缩修正量就跟着缩，不会像固定 ±5%
+         * 那样追过头、来回摆。
          */
-        val targetPositionMs = livePositionMs(state)
-        val drift = local.positionMs - targetPositionMs
+        val targetPositionMs = followPositionMs(state, summary.key)
+        // 直接读控制器：state.positionMs 是 400ms 轮询出来的，用它算偏差会慢半拍。
+        val drift = playback.currentPositionMs() - targetPositionMs
+        val absDrift = abs(drift)
+        val settling = now < settleUntilMono
+
+        val seekThreshold =
+            if (settling) FOLLOW_SETTLE_SEEK_MS else FOLLOW_SEEK_THRESHOLD_MS
+        val cooldown =
+            if (settling) FOLLOW_SETTLE_COOLDOWN_MS else FOLLOW_SEEK_COOLDOWN_MS
+
+        // seek 刚下发时 currentTime 还是旧值，冷却期内别再动手，否则会连续 seek。
+        if (now - lastFollowSeekAtMono < cooldown) {
+            playback.resetPlaybackSpeed()
+            return
+        }
+
         when {
-            abs(drift) > FOLLOW_SEEK_THRESHOLD_MS -> {
+            absDrift > seekThreshold -> {
+                // 稳定窗口内必须等本地真正出声：装载 / 缓冲期间 seek 会被吞掉或打断起播。
+                if (settling && state.playing && !local.isPlaying) {
+                    playback.resetPlaybackSpeed()
+                    return
+                }
+                // 次数用完就先收手，避免缓冲不完成时在窗口里反复 seek。
+                if (settling && settleSeeks >= FOLLOW_SETTLE_SEEK_LIMIT) {
+                    playback.resetPlaybackSpeed()
+                    return
+                }
                 playback.resetPlaybackSpeed()
                 playback.seekTo(targetPositionMs)
+                lastFollowSeekAtMono = now
+                if (settling) settleSeeks += 1
             }
 
-            abs(drift) > FOLLOW_TRIM_THRESHOLD_MS -> {
-                // 落后就放快一点，超前就放慢一点。
-                val rate = if (drift < 0) 1f + FOLLOW_TRIM_RATE else 1f - FOLLOW_TRIM_RATE
-                playback.setPlaybackSpeed(rate)
+            state.playing && absDrift > FOLLOW_DEADBAND_MS -> {
+                val adjust = (drift / 1000.0 * FOLLOW_TRIM_GAIN)
+                    .coerceIn(-FOLLOW_TRIM_MAX.toDouble(), FOLLOW_TRIM_MAX.toDouble())
+                playback.setPlaybackSpeed((1.0 - adjust).toFloat())
             }
 
             else -> playback.resetPlaybackSpeed()
@@ -787,8 +962,15 @@ class ConnectSync(
         if (SystemClock.elapsedRealtime() - followMissingSinceMono < FOLLOW_GRACE_MS) return
 
         followMissingSinceMono = 0L
-        // 确实下线了：镜像一个不在的东西没有意义。
-        _following.value = null
+        synchronized(followLock) {
+            // 确实下线了：镜像一个不在的东西没有意义。
+            _following.value = null
+            followAnchor = null
+            lastFollowSeekAtMono = 0L
+            switchingTo = null
+            settleUntilMono = 0L
+            settleSeeks = 0
+        }
         // 收尾：留着调速会得到一个「莫名快慢几个百分点」的播放器。
         playback.resetPlaybackSpeed()
     }
@@ -854,13 +1036,42 @@ class ConnectSync(
         const val MIN_SEEK_SECONDS = 0.5
 
         /** 跟随的进度偏差超过它就直接 seek（协议 7.5 的三段式）。 */
-        const val FOLLOW_SEEK_THRESHOLD_MS = 3_000L
+        const val FOLLOW_SEEK_THRESHOLD_MS = 800L
 
-        /** 偏差小到可以忽略的界限，低于它就说明已经对齐了。 */
-        const val FOLLOW_TRIM_THRESHOLD_MS = 150L
+        /** 死区：低于它就说明已经对齐了。独立缓冲/解码的稳态误差常在 ±100~300ms，太窄会来回微调。 */
+        const val FOLLOW_DEADBAND_MS = 120L
 
-        /** 追赶用的速率幅度：±5%，每秒追回约 50 毫秒。 */
-        const val FOLLOW_TRIM_RATE = 0.05f
+        /** 比例系数：偏差（秒）× 0.5 得到速率修正量，再截到 ±5%。 */
+        const val FOLLOW_TRIM_GAIN = 0.5
+
+        /** 速率修正量的上限：±5%，听感上几乎察觉不到。 */
+        const val FOLLOW_TRIM_MAX = 0.05f
+
+        /** seek 之后的冷却：跳转与 currentTime 更新都有延迟，防 seek 风暴。 */
+        const val FOLLOW_SEEK_COOLDOWN_MS = 1_800L
+
+        /**
+         * 换曲 / 刚开始跟随后的起播稳定窗口。
+         *
+         * 起播要解析地址、等缓冲，目标在这段时间里已经往前走了一段；残差常落在
+         * 120ms~800ms 之间，正常规则只会用 5% 速率慢慢追，要十几秒才对齐。窗口内
+         * 改用更小的 seek 阈值和更短的冷却，按实测偏差补 seek（必须等本地真正出声）。
+         */
+        const val FOLLOW_SETTLE_MS = 3_000L
+        const val FOLLOW_SETTLE_SEEK_MS = 200L
+        const val FOLLOW_SETTLE_COOLDOWN_MS = 500L
+
+        /** 窗口内最多补几次 seek，防止缓冲迟迟不完成时反复 seek。 */
+        const val FOLLOW_SETTLE_SEEK_LIMIT = 5
+
+        /** 本地节拍间隔：广播是稀疏的，两次广播之间目标仍在走。 */
+        const val FOLLOW_TICK_MS = 250L
+
+        /** 换曲装载的超时：超过它还没装好就允许重试。 */
+        const val FOLLOW_SWITCH_TIMEOUT_MS = 3_000L
+
+        /** 跟随期间重新对时的间隔，抵消晶振漂移。 */
+        const val CLOCK_REFRESH_MS = 60_000L
 
         /**
          * 目标在列表里缺席多久才认定它真的下线。

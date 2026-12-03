@@ -1027,6 +1027,15 @@ class PlaybackCenter(
         }
     }
 
+    /**
+     * 控制器当前**实时**进度（毫秒）。
+     *
+     * `_state.positionMs` 由 400ms 一次的轮询刷新，上报与跟随比对直接用它会多出最多
+     * 400ms 误差；这里直接读控制器，拿到的是此刻的时钟。
+     */
+    fun currentPositionMs(): Long =
+        controller?.currentPosition?.coerceAtLeast(0L) ?: _state.value.positionMs
+
     fun seekTo(positionMs: Long) {
         val target = positionMs.coerceAtLeast(0L)
         mainScope.launch {
