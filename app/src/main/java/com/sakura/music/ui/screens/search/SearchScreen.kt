@@ -60,6 +60,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -93,7 +94,16 @@ import kotlinx.coroutines.delay
  * 点整行播放，长列的「更多」里可以切音源。左侧另有平台维度，与类型相互独立。
  */
 @Composable
-fun SearchScreen(navigator: SakuraNavigator) {
+fun SearchScreen(
+    navigator: SakuraNavigator,
+    /**
+     * 全屏播放页此刻是不是正盖在搜索页上。
+     *
+     * 播放页是同一窗口里的浮层，搜索页还在它底下组合着；播放页露着的时候，搜索页的
+     * 输入框不该抢焦点、也不该留着焦点（否则回桌面再回来，系统会把键盘还给它）。
+     */
+    coveredByPlayer: Boolean = false,
+) {
     val container = appContainer()
     val viewModel = rememberAppViewModel { SearchViewModel(it.api, it.settings, it.platformPrefs) }
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -101,6 +111,7 @@ fun SearchScreen(navigator: SakuraNavigator) {
     val prefs by container.platformPrefs.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
 
     /*
@@ -142,9 +153,26 @@ fun SearchScreen(navigator: SakuraNavigator) {
 
     // 从发现 / 音乐库的搜索条点进来，就是要立刻打字——所以自动聚焦并弹出键盘。
     // 等一帧再要焦点：此时输入框节点还没挂上去，直接 requestFocus 会抛异常。
+    // 播放页盖着时不聚焦：进程重建回来时播放页会先恢复，用户看的是播放页，
+    // 底下的搜索框不该把键盘抢出来。
     LaunchedEffect(Unit) {
+        if (coveredByPlayer) return@LaunchedEffect
         delay(120)
         runCatching { focusRequester.requestFocus() }
+    }
+
+    /*
+     * 播放页盖上来时清掉搜索框的焦点。
+     *
+     * 搜索完只收起了键盘，焦点仍留在输入框上；打开全屏播放页后它照样持有焦点。
+     * 此时回桌面再回到应用，系统会把键盘还给这个焦点控件——播放页上根本没有输入框，
+     * 键盘却自己弹了出来。焦点清掉，窗口重新获得焦点时也就没有谁可恢复了。
+     */
+    LaunchedEffect(coveredByPlayer) {
+        if (coveredByPlayer) {
+            focusManager.clearFocus()
+            keyboard?.hide()
+        }
     }
 
     // 搜到东西后收起键盘，列表才看得全；新一轮结果从第一首开始看，顶栏也跟着回来。

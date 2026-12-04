@@ -726,7 +726,9 @@ private fun SakuraNavigation(
         ) {
             composable(Routes.HOME) { HomeScreen(navigator = navigator) }
             composable(Routes.ACCOUNT) { AccountScreen(navigator = navigator) }
-            composable(Routes.SEARCH) { SearchScreen(navigator = navigator) }
+            composable(Routes.SEARCH) {
+                SearchScreen(navigator = navigator, coveredByPlayer = playerVisible)
+            }
             composable(Routes.SETTINGS) { SettingsScreen(navigator = navigator) }
 
             composable(Routes.ACCOUNT_DETAIL) { AccountDetailScreen(navigator = navigator) }
