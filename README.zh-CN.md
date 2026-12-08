@@ -27,7 +27,7 @@ Sakura Music 的 Android 客户端。Kotlin + Jetpack Compose + Media3（ExoPlay
 - 音乐库：自建歌单、收藏（「我喜欢的音乐」）、播放历史、本地下载
 - 本地缓存：音频、封面、歌词与歌曲信息，容量与有效期都可在设置里调
 - 音源：网易云音乐 / QQ 音乐（经自建网关）
-- 播放页样式：原生 / 经典 / 沉浸三种 Compose 页面，加上雾窗（Nebbia）、绘光（Lumiere）、
+- 播放页样式：MD3 / 经典两种 Compose 页面，加上雾窗（Nebbia）、绘光（Lumiere）、
   町景（Machi）三种 WebView 可视化。后三者共用同一套 JS 桥、WebView 宿主与玻璃胶囊控制条，
   各有独立设置面板（顶栏齿轮），偏好按效果分别保存、选项按当前场景动态显隐，强调色跟随 App
   主题色（默认靛青）；全屏页收起后整棵子树退出组合、WebView 销毁，展开时 App 切到后台会暂停渲染

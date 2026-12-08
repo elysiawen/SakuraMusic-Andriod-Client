@@ -548,8 +548,17 @@ class PlaybackCenter(
                             positionMs = active.currentPosition.coerceAtLeast(0L),
                             durationMs = durationOf(active),
                             isPlaying = active.isPlaying,
-                            // 音量也一起带出来：外面（多设备上报）读不到 MediaController。
-                            volume = active.volume.coerceIn(0f, 1f),
+                            /*
+                             * 音量也一起带出来：外面（多设备上报）读不到 MediaController。
+                             *
+                             * 投送静音期间**保留用户音量**：控制器此刻是 0，照抄下来
+                             * 会让多设备面板上的音量变成 0，看起来像被自己拖没了。
+                             */
+                            volume = if (castingSilent) {
+                                it.volume
+                            } else {
+                                active.volume.coerceIn(0f, 1f)
+                            },
                         )
                     }
 
@@ -643,7 +652,7 @@ class PlaybackCenter(
                 isPlaying = active.isPlaying,
                 isBuffering = active.playbackState == Player.STATE_BUFFERING,
                 durationMs = durationOf(active),
-                volume = active.volume.coerceIn(0f, 1f),
+                volume = if (castingSilent) it.volume else active.volume.coerceIn(0f, 1f),
             )
         }
     }
@@ -1055,10 +1064,52 @@ class PlaybackCenter(
      * 音量是**设备**的属性而不是内容的属性：同一份播放状态在不同设备上可以不一样，
      * 所以它跟着设备走、不跟着队列走，也是跟随播放时唯一不该同步的东西。
      */
+    /**
+     * 投送期间**只静音、不停播**。
+     *
+     * ## 为什么要这样
+     *
+     * 投送的设计是「音乐还在本机播，只是把声音投到别的设备上」。早先的做法是
+     * 投送时 `pause()` 本机播放器，代价是通知栏、锁屏、底部播放条的进度全停住
+     * ——用户看到一首歌卡在中间不动。
+     *
+     * 改成「继续播、音量为 0」之后，本机播放器照常推进位置，于是：
+     *
+     * - 系统媒体条、锁屏、耳机线控**全部自然同步**，不需要任何转发层；
+     * - 底部播放条的进度是真的在走，不是读投送设备的二手数据；
+     * - 用户听到的声音只从投送设备出来（本机静音）。
+     *
+     * ## 为什么不复用 [setVolume]
+     *
+     * [setVolume] 会把值写进 `state.volume`，而那个值是**会上报给其他设备**的
+     * ——投送时写 0 进去，用户在多设备面板上看到的音量就变成 0 了。所以这里
+     * 单独一个标志，只改控制器音量，不动 `state.volume`。
+     */
+    @Volatile
+    private var castingSilent = false
+
+    fun setCastingSilent(silent: Boolean) {
+        castingSilent = silent
+        mainScope.launch {
+            controller?.volume = if (silent) 0f else _state.value.volume.coerceIn(0f, 1f)
+        }
+    }
+
     fun setVolume(value: Float) {
         val target = value.coerceIn(0f, 1f)
         mainScope.launch {
-            controller?.volume = target
+            /*
+             * 投送静音期间**不要写控制器音量**。
+             *
+             * 这是「别的设备调这台设备音量时会有短暂声音」的根因：
+             * 另一个客户端发来 `volume` 指令 → `ConnectSync` 调到这里 →
+             * `controller.volume = target` 立刻把本机放开 → 出声，
+             * 要等下一轮轮询（最长 2 秒）才被 `setCastingSilent` 压回 0。
+             *
+             * 所以静音期间只更新 `state.volume`（那是给多设备面板看的，
+             * 也要让对端确认指令生效），控制器保持 0，声音一点都不会漏。
+             */
+            if (!castingSilent) controller?.volume = target
             // 顺手写进状态：上报读的就是它，而音量变化不在协议「必须上报」的清单里，
             // 只有执行指令后的那次补报——可补报发生时轮询（400ms）还没来得及同步，
             // 报出去的会是旧值，控制端据此判断就会以为指令没生效。

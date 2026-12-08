@@ -1266,8 +1266,16 @@ class LanCasting(
              * 首次轮询回来会用设备真实值校准。
              */
             anchors[id] = ProgressAnchor(startSeconds, System.currentTimeMillis())
-            // 本地要停下来：同一首歌从电视和手机同时出来，听感上是两个不同步的声源。
-            playbackCenter.pause()
+            /*
+             * 本机**继续播，但静音**。
+             *
+             * 早先是 `pause()`：本机一停，通知栏/锁屏/底部播放条的进度全跟着停，
+             * 用户看到一首歌卡在中间不动。
+             *
+             * 改成静音之后本机播放器照常推进位置，所有进度界面自然同步，
+             * 而用户听到的声音仍然只从投送设备出来。
+             */
+            playbackCenter.setCastingSilent(true)
 
             startPolling()
             startVolumePolling()
@@ -1373,6 +1381,14 @@ class LanCasting(
              * 一定要从当前的进度条继续往下放」。所以这里无条件 `play()`：
              * 收回投放本身就是一个「我要继续听」的动作，不该静音收场。
              */
+            /*
+             * 先解除投送静音，再对齐进度。
+             *
+             * 投送期间本机是「继续播但音量 0」，所以此刻它其实一直在推进。
+             * 但两台设备的时钟不会严丝合缝，收回时按设备报回来的进度重新
+             * 对齐一次，听感上才是无缝接上。
+             */
+            playbackCenter.setCastingSilent(false)
             if (resumeAt != null && resumeAt > 0) {
                 Log.d("LanCasting", "收回投放，本机从 ${resumeAt.toInt()}s 继续")
                 playbackCenter.playFrom((resumeAt * 1000).toLong())
@@ -1637,9 +1653,14 @@ class LanCasting(
                  * 所以每轮轮询都检查一次：还在放就再 pause 一次。代价是一次
                  * 状态读取，很便宜；收益是无论怎么切歌都不会漏。
                  */
-                if (isCasting && playbackCenter.state.value.isPlaying) {
-                    Log.d("LanCasting", "投放中本机仍在播放，再次暂停")
-                    playbackCenter.pause()
+                /*
+                 * 换了曲目本机会重新起播（新曲目 volume 还是 1），这里再静音一次。
+                 *
+                 * 不再 pause：pause 会把通知栏和进度条一起停掉。静音只是把
+                 * 控制器音量置 0，播放照常推进。
+                 */
+                if (isCasting) {
+                    playbackCenter.setCastingSilent(true)
                 }
                 /*
                  * 多台设备**并发**问，不要一台一台等。
@@ -1781,6 +1802,7 @@ class LanCasting(
              *
              * 同样要**从掉线时的进度继续**，不能从零开始。
              */
+            playbackCenter.setCastingSilent(false)
             if (lostAt != null) {
                 Log.d("LanCasting", "设备掉线，本机从 ${lostAt.toInt()}s 继续")
                 playbackCenter.playFrom((lostAt * 1000).toLong())
@@ -2134,7 +2156,7 @@ class LanCasting(
                  * 收回投放时 `release()` 直接从 `_nowPlaying` 读设备进度，
                  * 再 `playFrom` 从那里接着放——本机这个 0 秒不会被用户看到。
                  */
-                playbackCenter.pause()
+                playbackCenter.setCastingSilent(true)
                 /*
                  * **`castingKey` 只在投送成功后更新，不能提前设。**
                  *
@@ -2401,6 +2423,11 @@ class LanCasting(
      * 那是在退出应用，不该突然出声。
      */
     fun dispose() {
+        /*
+         * 解除投送静音：静音是写在控制器上的（`controller.volume = 0`），
+         * 不解除的话下次启动播放器是静音的，用户会以为「没声音了」。
+         */
+        playbackCenter.setCastingSilent(false)
         stopPolling()
         stopVolumePolling()
         stopTrackWatch()

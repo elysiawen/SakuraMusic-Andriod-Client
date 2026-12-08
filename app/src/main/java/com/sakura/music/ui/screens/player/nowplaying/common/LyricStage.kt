@@ -75,13 +75,13 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/** 原生页歌词行高：固定值让居中滚动可以直接算，不用两阶段测量。 */
+/** MD3 页歌词行高：固定值让居中滚动可以直接算，不用两阶段测量。 */
 internal val NativeLyricLineHeight = 34.sp
 internal val NativeLyricVPadding = 10.dp
 internal val LyricTransition = tween<Float>(durationMillis = 300, easing = FastOutSlowInEasing)
 
 /**
- * 原生页的歌词卡片：自动把当前行滚到中间；用户自己拖动时暂停跟随并给一个「回到当前」，
+ * MD3 页的歌词卡片：自动把当前行滚到中间；用户自己拖动时暂停跟随并给一个「回到当前」，
  * 停手 3 秒后恢复。
  */
 @Composable
@@ -223,7 +223,7 @@ fun MaterialLyricBox(
     }
 }
 
-/** 一行原生歌词：离当前行越远越小越淡。 */
+/** 一行 MD3 歌词：离当前行越远越小越淡。 */
 @Composable
 private fun MaterialLyricLine(
     text: String,
@@ -365,7 +365,7 @@ private fun MaterialLyricLine(
 /**
  * 网页端三套样式共用的歌词舞台。
  *
- * 经典与沉浸只差字号、对齐、距离衰减和是否发光，滚动/遮罩/拖动暂停/逐字擦除
+ * 各样式只差字号、对齐、距离衰减和是否发光，滚动/遮罩/拖动暂停/逐字擦除
  * 全部复用这一份——和网页端 `.lyrics-stage` 在两套 .vue 里重复出现不同，
  * 安卓端把它收成了一张配置表。
  */
@@ -393,8 +393,18 @@ data class DesktopLyricConfig(
         0.93f to 0.0f,
         1.0f to 0.0f,
     ),
-    /** 当前行文字色；null 时沿用 palette.accent（经典样式），沉浸用白字 + 主题色辉光。 */
+    /** 当前行文字色；null 时沿用 palette.accent（经典样式）。 */
     val activeColor: Color? = null,
+    /**
+     * 每行上下的内边距。
+     *
+     * 网页端 `.lyric-line { padding: 9px 0 }`（`ClassicMode.vue:559`），换算到
+     * 安卓约 7dp。这是**行间距的唯一来源**——`lineHeight` 只影响单行内部，
+     * 行与行之间的空气全靠这个 padding。
+     *
+     * 经典那套字号大（27sp），7dp 会让整页看着挤成一堵墙，所以单独放大。
+     */
+    val lineVerticalPadding: Dp = 7.dp,
 ) {
     fun alphaFor(distance: Int): Float =
         distanceAlpha.getOrElse(distance) { distanceAlpha.lastOrNull() ?: 1f }
@@ -562,7 +572,7 @@ private fun DesktopLyricLine(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = synced && line.timeMs > 0L, onClick = onClick)
-            .padding(vertical = 7.dp, horizontal = config.horizontalPadding)
+            .padding(vertical = config.lineVerticalPadding, horizontal = config.horizontalPadding)
             .graphicsLayer {
                 this.alpha = alpha
                 this.scaleX = scale
@@ -738,7 +748,7 @@ fun WordByWordText(
     }
 }
 
-/** 把歌词卡片上下两端渐隐进它的底色（原生页专用）。 */
+/** 把歌词卡片上下两端渐隐进它的底色（MD3 页专用）。 */
 @Composable
 fun BoxScope.LyricFade(colour: Color) {
     Box(

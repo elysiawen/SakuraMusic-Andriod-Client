@@ -496,7 +496,19 @@ private fun QueueList(
 ) {
     LazyColumn(
         state = listState,
-        modifier = Modifier.heightIn(max = 460.dp),
+        /*
+         * `fillMaxSize()`，不是 `heightIn(max = 460.dp)`。
+         *
+         * 之前硬编码 460dp 上限，在**竖屏底部弹层**里是对的（那时父级按内容
+         * 测量，需要自己封顶）。但横屏走的是右侧面板，`SheetBody` 已经给了
+         * `Box(Modifier.weight(1f))`——那里是「铺满剩余高度」，可能 900dp 以上。
+         *
+         * 子组件再封 460dp，列表只画到一半就停，下面那截被裁掉：用户看到的
+         * 「播放队列被截断」就是这个。投放面板当初是同一个毛病，修在
+         * `LanSheet`/`DeviceSheet` 里；这次直接修在源头，队列、以及后续任何
+         * 走 `SheetBody` 的列表都不会再犯。
+         */
+        modifier = Modifier.fillMaxSize(),
     ) {
             itemsIndexed(tracks, key = { index, track -> "$index:${track.key}" }) { index, track ->
                 val isCurrent = index == currentIndex

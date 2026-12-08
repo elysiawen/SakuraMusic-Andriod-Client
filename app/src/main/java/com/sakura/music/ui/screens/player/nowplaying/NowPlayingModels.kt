@@ -132,5 +132,5 @@ data class NowPlayingActions(
     val toggleFavorite: () -> Unit,
 )
 
-/** 皮肤的粗分：原生页走 Material，网页端三套样式走深色玻璃。 */
+/** 皮肤的粗分：MD3 页走 Material，网页端三套样式走深色玻璃。 */
 enum class NowPlayingSkin { Material, Desktop }

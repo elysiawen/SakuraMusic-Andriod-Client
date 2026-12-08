@@ -1,5 +1,8 @@
 package com.sakura.music.data.prefs
 
+import androidx.compose.ui.graphics.Color
+import com.sakura.music.ui.theme.CustomAccent
+import kotlin.math.roundToInt
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -36,10 +39,19 @@ class SettingsStore(private val context: Context, private val scope: CoroutineSc
         /** 歌曲与专辑信息缓存有效期（天），[FOREVER] 表示永不过期。 */
         val MetaCacheDays = intPreferencesKey("meta_cache_days")
         val Accent = stringPreferencesKey("accent")
+
+    /*
+     * 自定义配色的两个色值，存成 `#RRGGBB`。
+     *
+     * 和桌面端 `customAccent` / `customAccent2`（`stores/theme.ts:105-108`）
+     * 同一个思路：预设是常量，自定义是运行时值，得单独存。
+     */
+    val CustomAccent = stringPreferencesKey("custom_accent")
+    val CustomAccent2 = stringPreferencesKey("custom_accent2")
         val ThemeMode = stringPreferencesKey("theme_mode")
         /** 详情页头部版式（沉浸式 / 经典）。 */
         val DetailHeader = stringPreferencesKey("detail_header_style")
-        /** 全屏播放页样式（原生 / 经典 / 沉浸 / 雾窗）。 */
+        /** 全屏播放页样式（MD3 / 经典 / 雾窗）。 */
         val NowPlaying = stringPreferencesKey("now_playing_style")
         val Quality = stringPreferencesKey("quality")
         val PlayMode = stringPreferencesKey("play_mode")
@@ -135,6 +147,19 @@ class SettingsStore(private val context: Context, private val scope: CoroutineSc
     val accent: Flow<AccentTheme> = context.settingsDataStore.data
         .map { AccentTheme.fromId(it[Keys.Accent]) }
 
+    /**
+     * 自定义配色的两个色值。
+     *
+     * 解析失败（没存过 / 存了脏值）时回落到桌面端的默认值——深海那一对，
+     * 和 `DEFAULT_CUSTOM_ACCENT` 一致。返回 `Pair(主色, 次色)`，
+     * 直接喂给 `SakuraTheme(customAccent = ...)`。
+     */
+    val customAccent: Flow<Pair<Color, Color>> = context.settingsDataStore.data
+        .map { prefs ->
+            parseHexColor(prefs[Keys.CustomAccent], CustomAccent.DefaultPrimary) to
+                parseHexColor(prefs[Keys.CustomAccent2], CustomAccent.DefaultSecondary)
+        }
+
     val themeMode: Flow<ThemeMode> = context.settingsDataStore.data
         .map { ThemeMode.fromId(it[Keys.ThemeMode]) }
 
@@ -143,7 +168,7 @@ class SettingsStore(private val context: Context, private val scope: CoroutineSc
 
     /**
      * 全屏页样式的常驻缓存：播放页每次展开都会重新进组合，普通 Flow 的 initialValue
-     * 会先画一帧默认样式再淡切过去，看起来就是「闪一下原生页」。这里在 App 级 scope
+     * 会先画一帧默认样式再淡切过去，看起来就是「闪一下经典页」。这里在 App 级 scope
      * 里一直收着 DataStore，切样式时也立刻改值，UI 首帧就能拿到真实样式。
      */
     private val _nowPlayingStyle = MutableStateFlow(NowPlayingStyle.Default)
@@ -255,7 +280,26 @@ class SettingsStore(private val context: Context, private val scope: CoroutineSc
 
     suspend fun setMetaCacheDays(value: Int) = edit { it[Keys.MetaCacheDays] = value }
 
-    suspend fun setAccent(value: AccentTheme) = edit { it[Keys.Accent] = value.name }
+    /*
+     * 存桌面端的 `id`（`deep` / `sakura` / ...）而不是枚举名。
+     *
+     * 枚举名是 `Deep` / `Sakura` 这种大驼峰，和桌面端 `PALETTES` 里的
+     * `deep` / `sakura` 对不上——存 id 才能两边对着看。`AccentTheme.fromId`
+     * 两种写法都认，所以老存档（存的是枚举名）照样读得回来。
+     */
+    suspend fun setAccent(value: AccentTheme) = edit { it[Keys.Accent] = value.id }
+
+    /**
+     * 改自定义配色的色值。
+     *
+     * 顺手切到「自定义」那套——用户既然在调色，就是要用它。对齐桌面端
+     * `setCustomAccent()`（`stores/theme.ts:197-201`）的行为。
+     */
+    suspend fun setCustomAccent(primary: Color, secondary: Color) = edit { prefs ->
+        prefs[Keys.CustomAccent] = primary.toHexString()
+        prefs[Keys.CustomAccent2] = secondary.toHexString()
+        prefs[Keys.Accent] = AccentTheme.Custom.id
+    }
 
     suspend fun setThemeMode(value: ThemeMode) = edit { it[Keys.ThemeMode] = value.name }
 
@@ -534,4 +578,25 @@ enum class PlayMode(val label: String) {
         /** 协议用的取值：`order` / `all` / `one` / `shuffle`（与 [fromId] 互为逆）。 */
         fun wireOf(mode: PlayMode): String = mode.name.lowercase()
     }
+}
+
+
+/**
+ * 把 `#RRGGBB` 解析成 [Color]，失败时回落到 [fallback]。
+ *
+ * 桌面端用 `/^#[0-9a-f]{6}$/i` 校验（`stores/theme.ts:72-74`），这里同样
+ * 只认这一种写法：不带 `#`、带 alpha、三位简写都不收——宁可回落到默认色，
+ * 也不要猜用户想表达什么。
+ */
+private fun parseHexColor(raw: String?, fallback: Color): Color {
+    if (raw == null || !Regex("^#[0-9a-fA-F]{6}$").matches(raw)) return fallback
+    return Color(raw.removePrefix("#").toLong(16) or 0xFF000000L)
+}
+
+/** 把 [Color] 写成 `#RRGGBB`（丢掉 alpha）。和 [parseHexColor] 互为逆。 */
+private fun Color.toHexString(): String {
+    val r = (red * 255f).roundToInt().coerceIn(0, 255)
+    val g = (green * 255f).roundToInt().coerceIn(0, 255)
+    val b = (blue * 255f).roundToInt().coerceIn(0, 255)
+    return "#%02x%02x%02x".format(r, g, b)
 }

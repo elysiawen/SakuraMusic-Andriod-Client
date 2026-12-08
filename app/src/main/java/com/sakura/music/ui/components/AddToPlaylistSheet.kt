@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -74,7 +76,18 @@ fun AddToPlaylistSheet(
      * 横屏手机上底部弹层会吃掉大半个屏幕，侧边面板才合理。
      */
     AdaptiveSheet(onDismiss = onDismiss) {
-        Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+        /*
+         * `fillMaxHeight()`：让下面那个 `Column(weight(1f))` 能拿到「剩余高度」。
+         *
+         * 不填满的话 `weight` 拿不到有界高度，列表只能按自己封顶的高度排，
+         * 横屏侧边面板里就只画上半截、下面被裁掉。
+         */
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .navigationBarsPadding(),
+        ) {
             Text(
                 text = "加入歌单",
                 style = MaterialTheme.typography.titleMedium,
@@ -120,7 +133,15 @@ fun AddToPlaylistSheet(
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 26.dp),
                 )
             } else {
-                LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
+                /*
+                 * `fillMaxSize()`，不是 `heightIn(max = 380.dp)`。
+                 *
+                 * 380dp 那个上限是「底部弹层按内容测量」时代的写法。横屏走
+                 * 右侧面板时父级是 `Column(weight(1f))`，可用高度可能 900dp
+                 * 以上；再封 380dp，列表只画一半，下面那截被裁掉——
+                 * 和播放队列那张弹层是同一个毛病。
+                 */
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(list, key = { it.id }) { playlist ->
                         Row(
                             modifier = Modifier

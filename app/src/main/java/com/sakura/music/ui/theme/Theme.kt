@@ -16,19 +16,32 @@ import androidx.core.view.WindowCompat
 
 /** 让任意 composable 读到当前选中的强调色。 */
 val LocalAccentTheme: ProvidableCompositionLocal<AccentTheme> =
-    staticCompositionLocalOf { AccentTheme.Indigo }
+    staticCompositionLocalOf { AccentTheme.Default }
 
-private fun buildLight(accent: AccentTheme) = lightColorScheme(
-    primary = lightAccent(accent).primary,
-    onPrimary = lightAccent(accent).onPrimary,
-    primaryContainer = lightAccent(accent).primaryContainer,
-    onPrimaryContainer = lightAccent(accent).onPrimaryContainer,
-    secondary = lightAccent(accent).secondary,
-    onSecondary = lightAccent(accent).onSecondary,
-    secondaryContainer = lightAccent(accent).secondaryContainer,
-    onSecondaryContainer = lightAccent(accent).onSecondaryContainer,
-    tertiary = lightAccent(accent).tertiary,
-    onTertiary = lightAccent(accent).onTertiary,
+/**
+ * 自定义配色的两个色值，供任意 composable 读。
+ *
+ * 预设那几套的颜色是常量，直接查表就行；自定义是用户选的运行时值，
+ * 必须走 CompositionLocal——否则每个用到 accent 的地方都得自己去读设置。
+ */
+val LocalCustomAccent: ProvidableCompositionLocal<Pair<Color, Color>> =
+    staticCompositionLocalOf { CustomAccent.DefaultPrimary to CustomAccent.DefaultSecondary }
+
+private fun buildLight(
+    accent: AccentTheme,
+    customPrimary: Color,
+    customSecondary: Color,
+) = lightColorScheme(
+    primary = lightAccent(accent, customPrimary, customSecondary).primary,
+    onPrimary = lightAccent(accent, customPrimary, customSecondary).onPrimary,
+    primaryContainer = lightAccent(accent, customPrimary, customSecondary).primaryContainer,
+    onPrimaryContainer = lightAccent(accent, customPrimary, customSecondary).onPrimaryContainer,
+    secondary = lightAccent(accent, customPrimary, customSecondary).secondary,
+    onSecondary = lightAccent(accent, customPrimary, customSecondary).onSecondary,
+    secondaryContainer = lightAccent(accent, customPrimary, customSecondary).secondaryContainer,
+    onSecondaryContainer = lightAccent(accent, customPrimary, customSecondary).onSecondaryContainer,
+    tertiary = lightAccent(accent, customPrimary, customSecondary).tertiary,
+    onTertiary = lightAccent(accent, customPrimary, customSecondary).onTertiary,
     background = Neutral.BackgroundLight,
     onBackground = Neutral.OnBackgroundLight,
     surface = Neutral.SurfaceLight,
@@ -50,17 +63,21 @@ private fun buildLight(accent: AccentTheme) = lightColorScheme(
     scrim = Color(0x99000000),
 )
 
-private fun buildDark(accent: AccentTheme) = darkColorScheme(
-    primary = darkAccent(accent).primary,
-    onPrimary = darkAccent(accent).onPrimary,
-    primaryContainer = darkAccent(accent).primaryContainer,
-    onPrimaryContainer = darkAccent(accent).onPrimaryContainer,
-    secondary = darkAccent(accent).secondary,
-    onSecondary = darkAccent(accent).onSecondary,
-    secondaryContainer = darkAccent(accent).secondaryContainer,
-    onSecondaryContainer = darkAccent(accent).onSecondaryContainer,
-    tertiary = darkAccent(accent).tertiary,
-    onTertiary = darkAccent(accent).onTertiary,
+private fun buildDark(
+    accent: AccentTheme,
+    customPrimary: Color,
+    customSecondary: Color,
+) = darkColorScheme(
+    primary = darkAccent(accent, customPrimary, customSecondary).primary,
+    onPrimary = darkAccent(accent, customPrimary, customSecondary).onPrimary,
+    primaryContainer = darkAccent(accent, customPrimary, customSecondary).primaryContainer,
+    onPrimaryContainer = darkAccent(accent, customPrimary, customSecondary).onPrimaryContainer,
+    secondary = darkAccent(accent, customPrimary, customSecondary).secondary,
+    onSecondary = darkAccent(accent, customPrimary, customSecondary).onSecondary,
+    secondaryContainer = darkAccent(accent, customPrimary, customSecondary).secondaryContainer,
+    onSecondaryContainer = darkAccent(accent, customPrimary, customSecondary).onSecondaryContainer,
+    tertiary = darkAccent(accent, customPrimary, customSecondary).tertiary,
+    onTertiary = darkAccent(accent, customPrimary, customSecondary).onTertiary,
     background = Neutral.BackgroundDark,
     onBackground = Neutral.OnBackgroundDark,
     surface = Neutral.SurfaceDark,
@@ -84,17 +101,27 @@ private fun buildDark(accent: AccentTheme) = darkColorScheme(
  * 应用主题。
  *
  * @param accent 强调色板，设置页里可以随时切换。
+ * @param customAccent 自定义配色的两个色值（主色, 次色）。
  * @param darkTheme 默认跟随系统。
  */
 @Composable
 fun SakuraTheme(
-    accent: AccentTheme = AccentTheme.Indigo,
+    accent: AccentTheme = AccentTheme.Default,
+    customAccent: Pair<Color, Color> =
+        CustomAccent.DefaultPrimary to CustomAccent.DefaultSecondary,
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (darkTheme) buildDark(accent) else buildLight(accent)
+    val colorScheme = if (darkTheme) {
+        buildDark(accent, customAccent.first, customAccent.second)
+    } else {
+        buildLight(accent, customAccent.first, customAccent.second)
+    }
 
-    CompositionLocalProvider(LocalAccentTheme provides accent) {
+    CompositionLocalProvider(
+        LocalAccentTheme provides accent,
+        LocalCustomAccent provides customAccent,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = SakuraTypography,

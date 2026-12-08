@@ -3,7 +3,6 @@ package com.sakura.music.ui.screens.player.nowplaying.common
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -13,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,7 +45,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -100,16 +99,16 @@ fun materialDesktopPalette(): DesktopPalette {
     )
 }
 
-/** 沉浸模式：固定深色，流体色块用加法混合，浅底会糊成一片白。 */
+/** 雾窗：雨夜车窗，固定深色，青色偏冷一点。 */
 @Composable
-fun immersiveDesktopPalette(): DesktopPalette {
+fun nebbiaDesktopPalette(): DesktopPalette {
     val scheme = MaterialTheme.colorScheme
     return DesktopPalette(
         accent = scheme.primary,
         accent2 = scheme.secondary,
         onAccent = scheme.onPrimary,
-        text = Color(0xFFEDEFF7),
-        muted = Color.White.copy(alpha = 0.58f),
+        text = Color(0xFFE9EEF4),
+        muted = Color(0xFFB7C0CB).copy(alpha = 0.62f),
         border = Color.White.copy(alpha = 0.12f),
         surface = Color.White.copy(alpha = 0.06f),
         surfaceStrong = Color(0xFF16161F).copy(alpha = 0.82f),
@@ -117,19 +116,9 @@ fun immersiveDesktopPalette(): DesktopPalette {
     )
 }
 
-/** 雾窗：雨夜车窗，同样是固定深色，青色偏冷一点。 */
-@Composable
-fun nebbiaDesktopPalette(): DesktopPalette {
-    val base = immersiveDesktopPalette()
-    return base.copy(
-        text = Color(0xFFE9EEF4),
-        muted = Color(0xFFB7C0CB).copy(alpha = 0.62f),
-    )
-}
-
 /* ------------------------------ 进度 ------------------------------ */
 
-/** 原生页的进度条：Material 滑块 + 两端时间。 */
+/** MD3 页的进度条：Material 滑块 + 两端时间。 */
 @Composable
 fun MaterialSeekBlock(
     positionMs: Long,
@@ -195,6 +184,18 @@ fun DesktopSeekBlock(
     barHeight: Dp = 4.dp,
     activeBarHeight: Dp = 6.dp,
     labelSize: Boolean = true,
+    /**
+     * 时间标签放到进度条**下面**，且进度条两端顶满。
+     *
+     * 默认（false）是桌面端的形态：`时间 —— 进度条 —— 时间` 横排一行，
+     * 进度条被两侧文字挤在中间。
+     *
+     * 竖屏平板/手机上，一行里塞两段时间会把轨道压得很短，拖动精度差；
+     * 改成「轨道顶满一整行、时间沉到下面左右两端」之后，轨道长度直接多出
+     * 两侧文字加间距的宽度（约 90dp），而且和下方按键行的左右边缘对齐，
+     * 整块控制区的轮廓更整齐。
+     */
+    labelsBelow: Boolean = false,
 ) {
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
@@ -271,7 +272,35 @@ fun DesktopSeekBlock(
         }
     }
 
-    if (labelSize) {
+    if (labelSize && labelsBelow) {
+        /*
+         * 竖屏形态：轨道顶满，时间沉到下面。
+         *
+         * 两段时间用 `SpaceBetween` 分居左右，和轨道的两个端点对齐——
+         * 一眼能看出「这一整行有多长」。
+         */
+        Column(modifier = modifier.fillMaxWidth()) {
+            Track()
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = formatDuration(shown),
+                    fontSize = 11.5.sp,
+                    color = palette.muted,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = formatDuration(durationMs),
+                    fontSize = 11.5.sp,
+                    color = palette.muted,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    } else if (labelSize) {
         Row(
             modifier = modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -298,7 +327,7 @@ fun DesktopSeekBlock(
 
 /* ------------------------------ 传输条 ------------------------------ */
 
-/** 原生页控制排：两边各一个功能键，中间三个传输键。 */
+/** MD3 页控制排：两边各一个功能键，中间三个传输键。 */
 @Composable
 fun MaterialTransportRow(
     isPlaying: Boolean,
@@ -397,6 +426,32 @@ fun DesktopTransportRow(
     onNext: () -> Unit,
     onQueue: () -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * 按键尺寸与间距。
+     *
+     * 网页端 `TransportBar.vue:199-256`：`gap: 12px`、侧键 38×38、胶囊播放键 54×40。
+     * 那是**鼠标**的尺寸——触屏上 38dp 的点击热区偏小（Material 建议 48dp），
+     * 而且平板上按钮小得像贴纸。经典那套把这一组整体放大，
+     * 默认值保持不变，其它样式不受影响。
+     */
+    sideButtonSize: Dp = 46.dp,
+    skipButtonSize: Dp = 44.dp,
+    skipIconSize: Dp = 26.dp,
+    playButtonWidth: Dp = 62.dp,
+    playButtonHeight: Dp = 42.dp,
+    playIconSize: Dp = 20.dp,
+    gap: Dp = 14.dp,
+    /**
+     * 按键行是否**均匀铺满**整行。
+     *
+     * 默认 false 时用 `spacedBy(gap, Center)`：五个键挤在中间，两侧留大片空白。
+     * 那是桌面端的排法——鼠标点击，聚拢一点更顺手。
+     *
+     * true 时每个键占一个等宽槽位、`SpaceBetween` 分到整行两端，
+     * 和上方进度条的两个端点对齐。触屏上按键更分散、更好点，而且
+     * 整块控制区的左右轮廓是齐的。
+     */
+    spread: Boolean = false,
 ) {
     val iconTint = palette.text.copy(alpha = 0.86f)
     val playSize by animateFloatAsState(
@@ -405,13 +460,19 @@ fun DesktopTransportRow(
         label = "playPulse",
     )
 
+
     Box(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = if (spread) {
+                Arrangement.SpaceBetween
+            } else {
+                Arrangement.spacedBy(gap, Alignment.CenterHorizontally)
+            },
         ) {
-            IconButton(onClick = onPlayMode, modifier = Modifier.size(46.dp)) {
+            TransportSlot(spread) {
+            IconButton(onClick = onPlayMode, modifier = Modifier.size(sideButtonSize)) {
                 Icon(
                     imageVector = playMode.icon,
                     contentDescription = playMode.label,
@@ -420,37 +481,41 @@ fun DesktopTransportRow(
                     } else {
                         palette.accent
                     },
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(skipIconSize * 0.77f),
                 )
             }
+            }
 
+            TransportSlot(spread) {
             IconButton(
                 onClick = onPrevious,
                 enabled = canSkip,
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(skipButtonSize),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.SkipPrevious,
                     contentDescription = "上一首",
                     tint = iconTint.copy(alpha = if (canSkip) 0.86f else 0.3f),
-                    modifier = Modifier.size(26.dp),
+                    modifier = Modifier.size(skipIconSize),
                 )
             }
+            }
 
+            TransportSlot(spread) {
             Surface(
                 onClick = onToggle,
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(playButtonHeight / 2),
                 color = Color.Transparent,
                 shadowElevation = 10.dp,
-                modifier = Modifier.size(width = 62.dp, height = 42.dp),
+                modifier = Modifier.size(width = playButtonWidth, height = playButtonHeight),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp),
+                        .height(playButtonHeight),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Canvas(Modifier.fillMaxWidth().height(42.dp)) {
+                    Canvas(Modifier.fillMaxWidth().height(playButtonHeight)) {
                         drawRoundRect(
                             brush = Brush.horizontalGradient(
                                 listOf(palette.accent, palette.accent2),
@@ -460,7 +525,7 @@ fun DesktopTransportRow(
                     }
                     if (showBuffering) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp * playSize),
+                            modifier = Modifier.size(playIconSize * 0.9f * playSize),
                             strokeWidth = 2.dp,
                             color = palette.onAccent,
                         )
@@ -469,131 +534,64 @@ fun DesktopTransportRow(
                             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (isPlaying) "暂停" else "播放",
                             tint = palette.onAccent,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(playIconSize),
                         )
                     }
                 }
             }
+            }
 
+            TransportSlot(spread) {
             IconButton(
                 onClick = onNext,
                 enabled = canSkip,
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(skipButtonSize),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.SkipNext,
                     contentDescription = "下一首",
                     tint = iconTint.copy(alpha = if (canSkip) 0.86f else 0.3f),
-                    modifier = Modifier.size(26.dp),
+                    modifier = Modifier.size(skipIconSize),
                 )
+            }
             }
 
             // 播放队列：点开宿主的 QueueSheet 底部弹层。
-            // 和上一首/下一首对齐到 26dp：PlaylistPlay 本身留白多，21dp 会明显显小。
-            IconButton(onClick = onQueue, modifier = Modifier.size(46.dp)) {
+            TransportSlot(spread) {
+            // 和上一首/下一首对齐：PlaylistPlay 本身留白多，给同样的尺寸才不显小。
+            IconButton(onClick = onQueue, modifier = Modifier.size(sideButtonSize)) {
                 Icon(
                     imageVector = Icons.Rounded.PlaylistPlay,
                     contentDescription = "播放队列",
                     tint = iconTint,
-                    modifier = Modifier.size(26.dp),
+                    modifier = Modifier.size(skipIconSize),
                 )
+            }
             }
         }
     }
 }
 
 /**
- * 沉浸模式专用的底部玻璃卡：进度、传输控制、可选提示。
+ * 传输条里单个按键的槽位。
  *
- * 经典 / 雾窗自己直接摆 [DesktopTransportRow]，只有沉浸走这张定宽浮块，
- * 所以卡片的水平内缩必须避开控制排，否则宽屏下两端按键会被圆角裁掉。
- * 宿主只把状态和动作传进来，卡片不自己碰播放器。
+ * `spread = false`：槽位按内容宽度，`Row` 用 `spacedBy` 把五个键聚在中间
+ * （桌面端的鼠标排法）。
+ *
+ * `spread = true`：槽位 `weight(1f)` 平分整行，配合 `SpaceBetween` 让第一个
+ * 贴左、最后一个贴右——圆心正好压在进度条的两个端点上（触屏排法）。
  */
 @Composable
-fun DesktopControlCard(
-    state: NowPlayingUiState,
-    actions: NowPlayingActions,
-    palette: DesktopPalette,
-    modifier: Modifier = Modifier,
-    hint: String? = null,
+private fun RowScope.TransportSlot(
+    spread: Boolean,
+    content: @Composable () -> Unit,
 ) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = Color.Transparent,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-        shadowElevation = 18.dp,
-        modifier = modifier,
-    ) {
-        Box {
-            // 深色玻璃：比纯色 surfaceStrong 更沉，进度与控制排浮在上层；
-            // 窄屏卡片压在频谱上时也不会被柱条透成一片噪声。
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color(0xEE1A2030),
-                                Color(0xF20B0E16),
-                            ),
-                        ),
-                    ),
-            )
-            // 玻璃上沿亮边。
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .clip(RoundedCornerShape(20.dp))
-                    .drawBehind {
-                        drawLine(
-                            color = Color.White.copy(alpha = 0.20f),
-                            start = Offset(24.dp.toPx(), 0.5.dp.toPx()),
-                            end = Offset(size.width - 24.dp.toPx(), 0.5.dp.toPx()),
-                            strokeWidth = 1.dp.toPx(),
-                        )
-                    },
-            )
-            // 水平内缩只加在进度条和提示上：控制排是 5 个固定宽度的按键（共 298dp），
-            // 再吃 32dp 内边距就会在窄卡片里居中溢出，两端按键被 Surface 圆角裁掉。
-            Column(modifier = Modifier.padding(top = 14.dp, bottom = 10.dp)) {
-                Box(Modifier.padding(horizontal = 16.dp)) {
-                    DesktopSeekBlock(
-                        positionMs = state.shownPositionMs,
-                        durationMs = state.durationMs,
-                        palette = palette,
-                        onScrub = actions.scrub,
-                        onSeek = actions.seek,
-                    )
-                }
-
-                Spacer(Modifier.height(8.dp))
-
-                DesktopTransportRow(
-                    isPlaying = state.isPlaying,
-                    canSkip = state.canSkip,
-                    playMode = state.playMode,
-                    showBuffering = state.showBuffering,
-                    palette = palette,
-                    onPlayMode = actions.cyclePlayMode,
-                    onPrevious = actions.previous,
-                    onToggle = actions.toggle,
-                    onNext = actions.next,
-                    onQueue = actions.openQueue,
-                )
-
-                if (hint != null) {
-                    Text(
-                        text = hint,
-                        fontSize = 10.5.sp,
-                        color = palette.muted.copy(alpha = 0.62f),
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, top = 6.dp),
-                    )
-                }
-            }
-        }
+    if (spread) {
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.Center,
+        ) { content() }
+    } else {
+        Box(contentAlignment = Alignment.Center) { content() }
     }
 }

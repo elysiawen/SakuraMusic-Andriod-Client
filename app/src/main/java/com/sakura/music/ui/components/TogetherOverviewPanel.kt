@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -231,7 +232,18 @@ fun TogetherPartnerSheet(
     }
 
     SheetScaffold(title = "一起听记录", onDismiss = onDismiss) {
-        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
+        /*
+         * 同上：横屏侧边面板高度固定，内容超出要能滚，否则被裁。
+         * 内层的明细列表仍有自己的 `heightIn(max = 320.dp)`，那是嵌在
+         * 滚动容器里的二级列表，封顶是对的。
+         */
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 16.dp),
+        ) {
             // 先落到局部变量：`detail` 是委托属性，`when` 里没法智能转换。
             val current = detail
             when {

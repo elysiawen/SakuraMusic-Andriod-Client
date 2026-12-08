@@ -16,7 +16,7 @@ import com.sakura.music.data.prefs.NowPlayingStyle
 /**
  * 全屏播放页的系统栏图标配色。
  *
- * 全局 `SystemBarAppearance` 只认应用主题，但沉浸和雾窗铺的是**固定深色**画布，
+ * 全局 `SystemBarAppearance` 只认应用主题，但雾窗铺的是**固定深色**画布，
  * 与主题无关：浅色主题下它会把状态栏 / 手势条图标设成深色，画在深色画布上几乎看不见。
  * 这里按当前样式再覆盖一次，播放页收起时把图标还给主题。
  *
@@ -27,7 +27,15 @@ import com.sakura.music.data.prefs.NowPlayingStyle
 fun NowPlayingSystemBars(style: NowPlayingStyle) {
     val view = LocalView.current
     val themeIsDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val darkCanvas = style != NowPlayingStyle.Native && style != NowPlayingStyle.Classic
+    /*
+     * 固定深色画布的样式。
+     *
+     * `Classic` 和 `Md3` 一样跟着 App 的明暗主题走（桌面端 `ClassicMode.vue`
+     * 用的都是 `var(--bg)` 这类随主题变的变量），所以不在这里——列进来的
+     * 只有那几套锁死深底的效果页。
+     */
+    val darkCanvas = style != NowPlayingStyle.Md3 &&
+                style != NowPlayingStyle.Classic
     val restoreDark by rememberUpdatedState(themeIsDark)
 
     LaunchedEffect(view, darkCanvas, themeIsDark) {

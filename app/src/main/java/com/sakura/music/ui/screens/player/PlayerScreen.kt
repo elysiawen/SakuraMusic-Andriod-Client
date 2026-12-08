@@ -1,5 +1,7 @@
 package com.sakura.music.ui.screens.player
 
+import androidx.compose.ui.platform.LocalConfiguration
+import com.sakura.music.ui.screens.player.nowplaying.styles.ClassicNowPlaying
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -78,9 +80,7 @@ import com.sakura.music.ui.screens.player.nowplaying.NowPlayingUiState
 import com.sakura.music.ui.screens.player.nowplaying.OutputTarget
 import com.sakura.music.ui.screens.player.nowplaying.common.NowPlayingSystemBars
 import com.sakura.music.ui.screens.player.nowplaying.common.subtitleWithLinks
-import com.sakura.music.ui.screens.player.nowplaying.styles.ClassicNowPlaying
-import com.sakura.music.ui.screens.player.nowplaying.styles.ImmersiveNowPlaying
-import com.sakura.music.ui.screens.player.nowplaying.styles.NativeNowPlaying
+import com.sakura.music.ui.screens.player.nowplaying.styles.Md3NowPlaying
 import com.sakura.music.ui.screens.player.nowplaying.styles.WebEffectNowPlaying
 import com.sakura.music.ui.util.formatTogetherDuration
 import kotlinx.coroutines.delay
@@ -100,7 +100,7 @@ private val COLLAPSE_FLING_VELOCITY = 1250.dp
  * 全屏播放器宿主。
  *
  * 状态收集、房间分流、弹层与收起手势都留在这里；页面视觉按 [NowPlayingStyle]
- * 分发给具体样式（原生 / 经典 / 沉浸 / 雾窗）。样式只读 [NowPlayingUiState]、
+ * 分发给具体样式（MD3 / 经典 / 雾窗）。样式只读 [NowPlayingUiState]、
  * 只调 [NowPlayingActions]，不再各自去碰播放器或房间。
  */
 @Composable
@@ -113,7 +113,7 @@ fun PlayerScreen(onCollapse: () -> Unit, navigator: SakuraNavigator) {
     val following by container.connectSync.following.collectAsStateWithLifecycle()
     val favorites by container.libraryRepository.favoriteKeys.collectAsStateWithLifecycle()
     val quality by container.settings.quality.collectAsStateWithLifecycle(initialValue = Quality.Default)
-    // nowPlayingStyle 是常驻 StateFlow，首帧直接拿缓存值，不会先画一帧原生页。
+    // nowPlayingStyle 是常驻 StateFlow，首帧直接拿缓存值，不会先画一帧经典页。
     val style by container.settings.nowPlayingStyle.collectAsStateWithLifecycle()
 
     val snackbar = remember { SnackbarHostState() }
@@ -545,7 +545,7 @@ fun PlayerScreen(onCollapse: () -> Unit, navigator: SakuraNavigator) {
         },
     )
 
-    // 沉浸 / 雾窗是固定深色画布，系统栏图标不能跟着应用的浅色主题走。
+    // 雾窗是固定深色画布，系统栏图标不能跟着应用的浅色主题走。
     NowPlayingSystemBars(style)
 
     Box(
@@ -577,21 +577,25 @@ fun PlayerScreen(onCollapse: () -> Unit, navigator: SakuraNavigator) {
             label = "nowPlayingStyle",
         ) { activeStyle ->
             when (activeStyle) {
-                NowPlayingStyle.Native -> NativeNowPlaying(
+                NowPlayingStyle.Md3 -> Md3NowPlaying(
                     state = uiState,
                     actions = actions,
                     collapseGesture = collapseGesture,
                     modifier = Modifier.fillMaxSize(),
                 )
 
+
+                /*
+                 * 经典：横竖屏都用，但布局不同。
+                 *
+                 * 横屏是桌面端的原样复刻（左封面 + 右歌词 + 底部控制）；
+                 * 竖屏在同一套视觉语言下改成单列（上封面 + 中歌词 + 下控制）——
+                 * 具体分叉在 `ClassicNowPlaying` 内部按宽高比判断。
+                 *
+                 * 早先这里是「竖屏回落另一套样式」，那是错的：用户选了这个样式，
+                 * 竖屏却看到另一套视觉，等于样式没生效。
+                 */
                 NowPlayingStyle.Classic -> ClassicNowPlaying(
-                    state = uiState,
-                    actions = actions,
-                    collapseGesture = collapseGesture,
-                    modifier = Modifier.fillMaxSize(),
-                )
-
-                NowPlayingStyle.Immersive -> ImmersiveNowPlaying(
                     state = uiState,
                     actions = actions,
                     collapseGesture = collapseGesture,

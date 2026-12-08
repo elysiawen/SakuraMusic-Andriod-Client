@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +53,7 @@ import com.sakura.music.core.player.MusicPlaybackService
 import com.sakura.music.ui.appContainer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.map
 
 /**
@@ -109,6 +111,26 @@ fun MiniPlayerBar(
         container.playbackCenter.state.map { it.sharedBy }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = null)
 
+    /*
+     * 投送状态。
+     *
+     * 设计理念是「音乐还在本机播，只是把声音投到别的设备上」，所以投送期间
+     * 这条迷你条**必须照常走**——进度、播放/暂停、下一首都得能用。
+     *
+     * 但本机播放器此刻是**暂停**的（`PlaybackCenter` 为了让声音只从目标设备
+     * 出来而停了本地播放），直接读 `player.currentPosition` 就是一条死线。
+     * 所以投送时改读 `lanCasting.aggregate`——那是投送设备自己报回来的
+     * 播放位置，`LanCasting` 内部还做了墙钟外推，每秒都在动。
+     */
+    val castingIds by remember(container) {
+        container.lanCasting.activeIds
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val castingAggregate by remember(container) {
+        container.lanCasting.aggregate
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val casting = castingIds.isNotEmpty()
+    val scope = rememberCoroutineScope()
+
     var item by remember { mutableStateOf<MediaItem?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(false) }
@@ -145,14 +167,30 @@ fun MiniPlayerBar(
 
     val visible = item != null && item?.mediaMetadata?.title != null
 
-    LaunchedEffect(player, visible) {
+    LaunchedEffect(player, visible, casting) {
         val active = player ?: return@LaunchedEffect
         if (!visible) return@LaunchedEffect
         while (true) {
-            positionMs = active.currentPosition.coerceAtLeast(0L)
-            durationMs = active.duration.takeIf { it > 0 } ?: 0L
-            isPlaying = active.isPlaying
-            isBuffering = active.playbackState == Player.STATE_BUFFERING
+            if (casting) {
+                /*
+                 * 投送期间读投送设备报回来的位置。
+                 *
+                 * `aggregate.positionSeconds` 已经是外推过的（`LanCasting` 里
+                 * 有个 ticker 在推），所以这里 500ms 采一次就够，不会卡。
+                 */
+                val aggregate = castingAggregate
+                positionMs = ((aggregate?.positionSeconds ?: 0.0) * 1000).toLong()
+                    .coerceAtLeast(0L)
+                durationMs = ((aggregate?.durationSeconds ?: 0.0) * 1000).toLong()
+                    .takeIf { it > 0 } ?: active.duration.takeIf { it > 0 } ?: 0L
+                isPlaying = aggregate?.playing == true
+                isBuffering = aggregate?.state == "TRANSITIONING"
+            } else {
+                positionMs = active.currentPosition.coerceAtLeast(0L)
+                durationMs = active.duration.takeIf { it > 0 } ?: 0L
+                isPlaying = active.isPlaying
+                isBuffering = active.playbackState == Player.STATE_BUFFERING
+            }
             delay(500)
         }
     }
@@ -241,13 +279,37 @@ fun MiniPlayerBar(
                         }
                     }
 
-                    IconButton(onClick = { if (active.isPlaying) active.pause() else active.play() }) {
+                    /*
+                     * 投送时走 `lanCasting.toggle()`，本机时走播放器。
+                     *
+                     * `toggle()` 内部会看「当前是不是在放」再决定暂停还是播放，
+                     * 而且它会同步把本机播放器的状态也对上——不然本机还在
+                     * 默默推进，进度条就会跳。
+                     */
+                    IconButton(
+                        onClick = {
+                            if (casting) {
+                                scope.launch { container.lanCasting.toggle() }
+                            } else if (active.isPlaying) {
+                                active.pause()
+                            } else {
+                                active.play()
+                            }
+                        },
+                    ) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (isPlaying) "暂停" else "播放",
                         )
                     }
 
+                    /*
+                     * 切歌统一交给播放器，投送那边自己跟随。
+                     *
+                     * `LanCasting.startTrackWatch()` 在盯着曲目变化，`PlaybackCenter`
+                     * 换了歌它会自动把新曲目推给投送设备。这里**不要**再单独调
+                     * `lanCasting` 的东西——两边各走一次会导致重复切换。
+                     */
                     IconButton(onClick = { active.seekToNextMediaItem() }) {
                         Icon(Icons.Rounded.SkipNext, contentDescription = "下一首")
                     }

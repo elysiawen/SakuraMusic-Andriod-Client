@@ -37,7 +37,7 @@ playback lives in a foreground service and the UI is just its remote control.
 - Library: custom playlists, favourites ("My Favourites"), play history, local downloads
 - Local cache: audio, cover art, lyrics and track metadata, with adjustable size and retention
 - Sources: NetEase Cloud Music / QQ Music (via a self-hosted gateway)
-- Now-playing styles: three Compose pages (Native / Classic / Immersive) plus three WebView
+- Now-playing styles: two Compose pages (MD3 / Classic) plus three WebView
   visualizers — 雾窗 (Nebbia), 绘光 (Lumiere) and 町景 (Machi). The three WebView effects share
   one JS bridge, one WebView host and one glass pill control bar, each with its own settings panel
   (gear in the top bar). Preferences are stored per effect, options show or hide based on the

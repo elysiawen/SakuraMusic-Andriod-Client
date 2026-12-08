@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -473,9 +474,17 @@ fun DeviceControlSheet(
             if (showQueue) {
                 // 再开一层底部弹层；居中对话框的出场方向和这里对不上。
                 SheetScaffold(title = "播放列表 · ${device.name}", onDismiss = { showQueue = false }) {
+                    /*
+                     * `fillMaxHeight()`：让下面的 `LazyColumn` 拿到「剩余高度」。
+                     *
+                     * 不填满时列表只能按自己封顶的 420dp 排，横屏侧边面板
+                     * （可用高度 700dp 以上）里就只画上半截、下面被裁掉——
+                     * 和本机队列那张弹层是同一个毛病。
+                     */
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .fillMaxHeight()
                             .padding(bottom = 12.dp),
                     ) {
                         val snapshot = remoteQueue
@@ -517,11 +526,18 @@ fun DeviceControlSheet(
                                         Text("刷新")
                                     }
                                 }
-                                // 列表自己滚（封顶 420dp）：和本机队列那张弹层同一套比例。
+                                /*
+                                 * `weight(1f)`：吃掉外层 `Column` 的剩余高度。
+                                 *
+                                 * 原来封顶 420dp 是「底部弹层按内容测量」时代的
+                                 * 写法；横屏侧边面板里可用高度更大，封顶等于
+                                 * 主动截断。`weight` 让它跟着容器走，两种形态
+                                 * 都对。
+                                 */
                                 LazyColumn(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(max = 420.dp),
+                                        .weight(1f),
                                 ) {
                                     itemsIndexed(snapshot.queue) { index, item ->
                                         RemoteQueueRow(

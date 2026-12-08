@@ -21,7 +21,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * 从封面里取一对主/辅色，给沉浸式流体背景铺底。
+ * 从封面里取一对主/辅色，给雾窗的流体背景铺底。
  *
  * 算法和网页端 `utils/palette.ts` 是同一套：
  * 1. 缩到 48×48 采样；

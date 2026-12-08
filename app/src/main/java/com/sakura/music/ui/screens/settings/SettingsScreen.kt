@@ -1,5 +1,14 @@
 package com.sakura.music.ui.screens.settings
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import com.sakura.music.ui.theme.CustomAccent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -103,7 +112,14 @@ fun SettingsScreen(navigator: SakuraNavigator) {
     val container = appContainer()
     val scope = rememberCoroutineScope()
 
-    val accent by container.settings.accent.collectAsStateWithLifecycle(initialValue = AccentTheme.Indigo)
+    val accent by container.settings.accent.collectAsStateWithLifecycle(initialValue = AccentTheme.Default)
+    /*
+     * 自定义配色的两个色值。点「自定义」那格时拿它做取色面板的初值——
+     * 用户上次调过的颜色，不该被重置成默认。
+     */
+    val customAccent by container.settings.customAccent.collectAsStateWithLifecycle(
+        initialValue = CustomAccent.DefaultPrimary to CustomAccent.DefaultSecondary,
+    )
     val themeMode by container.settings.themeMode
         .collectAsStateWithLifecycle(initialValue = ThemeMode.System)
     val headerStyle by container.settings.detailHeaderStyle
@@ -139,6 +155,9 @@ fun SettingsScreen(navigator: SakuraNavigator) {
     val cacheWorking by cacheVm.working.collectAsStateWithLifecycle()
 
     var openSheet by remember { mutableStateOf<SheetKind?>(null) }
+
+    /** 自定义配色的取色面板。和 [openSheet] 分开：它是覆盖在设置页上的一层，不是选项列表。 */
+    var showCustomAccent by remember { mutableStateOf(false) }
     /** 平台开关的拦截提示（例如不能把最后一个可搜索的平台关掉）。 */
     var platformNotice by remember { mutableStateOf<String?>(null) }
     var showGateway by remember { mutableStateOf(false) }
@@ -170,7 +189,9 @@ fun SettingsScreen(navigator: SakuraNavigator) {
             SakuraCard {
                 AccentPicker(
                     selected = accent,
+                    customAccent = customAccent,
                     onSelect = { scope.launch { container.settings.setAccent(it) } },
+                    onPickCustom = { showCustomAccent = true },
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Spacer(Modifier.height(14.dp))
@@ -537,6 +558,23 @@ fun SettingsScreen(navigator: SakuraNavigator) {
         }
     }
 
+    /*
+     * 自定义配色的取色面板。
+     *
+     * 单独一层，不进 `openSheet` 那个 `when`：那个是「单选列表」的形态
+     * （音质、播放页样式…），而这里是两个色值的调节，结构完全不同。
+     */
+    if (showCustomAccent) {
+        CustomAccentSheet(
+            initial = customAccent,
+            onDismiss = { showCustomAccent = false },
+            onSave = { primary, secondary ->
+                scope.launch { container.settings.setCustomAccent(primary, secondary) }
+                showCustomAccent = false
+            },
+        )
+    }
+
     when (openSheet) {
         SheetKind.Quality -> ChoiceSheet(
             title = "音质",
@@ -816,29 +854,42 @@ private fun CacheUsageRow(
     )
 }
 
-/** 八套强调色，4 个一行排开。 */
+/**
+ * 强调色选择：**一排三个**，五套预设 + 一个自定义。
+ *
+ * 原来是一排四个。改成三个的理由：桌面端那五套色板 + 自定义一共六格，
+ * 一排三个正好两排整齐；一排四个会剩两格，最后一行空一半很别扭。
+ * 而且 46dp 的色块配一排四个在窄屏上挤得很紧，三个松快得多。
+ *
+ * 自定义那格画成「渐变圆环」——两个色值各占半边，一眼看出它是可调的。
+ */
 @Composable
 private fun AccentPicker(
     selected: AccentTheme,
+    customAccent: Pair<Color, Color>,
     onSelect: (AccentTheme) -> Unit,
+    onPickCustom: () -> Unit,
 ) {
     Column {
-        AccentTheme.entries.chunked(4).forEach { row ->
+        AccentTheme.picker.chunked(3).forEach { row ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
                 row.forEach { theme ->
                     AccentOption(
                         theme = theme,
                         selected = theme == selected,
-                        onClick = { onSelect(theme) },
+                        customAccent = customAccent,
+                        onClick = {
+                            if (theme == AccentTheme.Custom) onPickCustom() else onSelect(theme)
+                        },
                     )
                 }
-                // 最后一排不满 4 个时补空位，保持列对齐。
-                repeat(4 - row.size) {
+                // 最后一排不满 3 个时补空位，保持列对齐。
+                repeat(3 - row.size) {
                     Spacer(Modifier.width(46.dp))
                 }
             }
@@ -850,8 +901,31 @@ private fun AccentPicker(
 private fun AccentOption(
     theme: AccentTheme,
     selected: Boolean,
+    customAccent: Pair<Color, Color>,
     onClick: () -> Unit,
 ) {
+    /*
+     * 自定义那格用两个色值的对角渐变；预设直接取 accent。
+     *
+     * `onPrimary` 也要跟着走：自定义时按亮度算（`CustomAccent.contrastOn`），
+     * 预设用桌面端手挑的 `--accent-contrast`。用错的话对勾会在浅色块上看不清。
+     */
+    val primary = if (theme == AccentTheme.Custom) {
+        customAccent.first
+    } else {
+        lightAccent(theme).primary
+    }
+    val secondary = if (theme == AccentTheme.Custom) {
+        customAccent.second
+    } else {
+        lightAccent(theme).secondary
+    }
+    val checkTint = if (theme == AccentTheme.Custom) {
+        CustomAccent.contrastOn(primary)
+    } else {
+        lightAccent(theme).onPrimary
+    }
+
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Surface(
             modifier = Modifier
@@ -859,20 +933,38 @@ private fun AccentOption(
                 .clip(CircleShape)
                 .clickable(onClick = onClick),
             shape = CircleShape,
-            color = lightAccent(theme).primary,
+            color = Color.Transparent,
             border = if (selected) {
                 BorderStroke(3.dp, MaterialTheme.colorScheme.onSurface)
             } else {
                 null
             },
         ) {
-            if (selected) {
-                Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.linearGradient(listOf(primary, secondary)),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
                     Icon(
                         imageVector = Icons.Rounded.Check,
                         contentDescription = null,
-                        tint = lightAccent(theme).onPrimary,
+                        tint = checkTint,
                         modifier = Modifier.size(20.dp),
+                    )
+                } else if (theme == AccentTheme.Custom) {
+                    /*
+                     * 没选中时给个铅笔，暗示这格是「自己去调」。
+                     * 选中后换成对勾——那一刻用户的注意力在「选上了」。
+                     */
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = null,
+                        tint = checkTint,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
@@ -1014,4 +1106,202 @@ private fun DeviceNameDialog(
             TextButton(onClick = onDismiss) { Text("取消") }
         },
     )
+}
+
+
+/**
+ * 自定义配色的取色面板。
+ *
+ * 桌面端用的是 `ColorPickerDialog.vue`（取色环 + 色板 + 十六进制输入），
+ * 安卓这边给一套更贴触屏的：一排预设色块快速挑，再加两个滑杆微调。
+ *
+ * ## 为什么不做取色环
+ *
+ * 取色环在手指上很难点准（一个 300dp 的环，选一个具体色相要精确到 1~2dp），
+ * 而桌面端有鼠标指针。滑杆是触屏上最准的连续量输入方式，所以主色 / 次色
+ * 各给三个滑杆（R/G/B），配一排常见色一键到位。
+ *
+ * ## 两个色值都要能改
+ *
+ * 桌面端的 `customAccent` / `customAccent2` 是两个独立的颜色——主色是按钮、
+ * 高亮，次色是渐变末端、次要强调。只给一个色的话，播放键那条
+ * `linear-gradient(accent, accent-2)` 会变成纯色，和桌面端差一截。
+ */
+@Composable
+private fun CustomAccentSheet(
+    initial: Pair<Color, Color>,
+    onDismiss: () -> Unit,
+    onSave: (Color, Color) -> Unit,
+) {
+    var primary by remember { mutableStateOf(initial.first) }
+    var secondary by remember { mutableStateOf(initial.second) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("自定义配色") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                /*
+                 * 预览：一条渐变 + 两个色块。
+                 *
+                 * 直接画最终效果（播放键那条渐变），用户调的时候就知道
+                 * 「按下去会是什么样」，不用保存后再回来看。
+                 */
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Transparent,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .background(Brush.linearGradient(listOf(primary, secondary))),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "预览",
+                            color = CustomAccent.contrastOn(primary),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                AccentColorEditor(
+                    label = "主色",
+                    color = primary,
+                    onChange = { primary = it },
+                )
+                Spacer(Modifier.height(16.dp))
+                AccentColorEditor(
+                    label = "次色",
+                    color = secondary,
+                    onChange = { secondary = it },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(primary, secondary) }) { Text("保存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/**
+ * 单个色值的编辑器：一排快捷色块 + RGB 三个滑杆。
+ *
+ * 快捷色取桌面端五套预设的主色——用户想「在樱花的基础上改一点」时，
+ * 先点一下樱花拿到起点，再拖滑杆，比从零调快得多。
+ */
+@Composable
+private fun AccentColorEditor(
+    label: String,
+    color: Color,
+    onChange: (Color) -> Unit,
+) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.weight(1f),
+            )
+            // 当前色值：色块 + 十六进制，方便用户对照桌面端填同一个值。
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(color)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = color.toHexString(),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AccentTheme.entries
+                .filter { it != AccentTheme.Custom }
+                .forEach { preset ->
+                    val presetColor = lightAccent(preset).primary
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(presetColor)
+                            .clickable { onChange(presetColor) },
+                    )
+                }
+        }
+        Spacer(Modifier.height(10.dp))
+        ColorChannelSlider(
+            label = "红",
+            value = color.red,
+            tint = Color(0xFFE5484D),
+            onChange = { onChange(color.copy(red = it)) },
+        )
+        ColorChannelSlider(
+            label = "绿",
+            value = color.green,
+            tint = Color(0xFF30A46C),
+            onChange = { onChange(color.copy(green = it)) },
+        )
+        ColorChannelSlider(
+            label = "蓝",
+            value = color.blue,
+            tint = Color(0xFF3E63DD),
+            onChange = { onChange(color.copy(blue = it)) },
+        )
+    }
+}
+
+/** 一个颜色通道的滑杆，0~255。 */
+@Composable
+private fun ColorChannelSlider(
+    label: String,
+    value: Float,
+    tint: Color,
+    onChange: (Float) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(20.dp),
+        )
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            modifier = Modifier.weight(1f),
+            colors = SliderDefaults.colors(
+                thumbColor = tint,
+                activeTrackColor = tint,
+            ),
+        )
+        Text(
+            text = (value * 255f).roundToInt().toString(),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(32.dp),
+        )
+    }
+}
+
+/** 把 [Color] 写成 `#RRGGBB`（丢掉 alpha）。 */
+private fun Color.toHexString(): String {
+    val r = (red * 255f).roundToInt().coerceIn(0, 255)
+    val g = (green * 255f).roundToInt().coerceIn(0, 255)
+    val b = (blue * 255f).roundToInt().coerceIn(0, 255)
+    return "#%02x%02x%02x".format(r, g, b)
 }

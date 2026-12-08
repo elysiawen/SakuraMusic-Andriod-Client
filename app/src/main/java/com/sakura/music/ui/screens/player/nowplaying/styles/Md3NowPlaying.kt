@@ -39,11 +39,11 @@ import com.sakura.music.ui.screens.player.nowplaying.common.TogetherCoverBand
 private const val COVER_WIDTH_FRACTION = 0.52f
 
 /**
- * 安卓原有的全屏播放页，布局/动效保持原样，只是把顶栏、封面、歌词、进度与控制
- * 换成公用组件，以便和其它样式共用一份行为。
+ * MD3 全屏播放页（安卓原有的那一套），布局/动效保持原样，只是把顶栏、封面、
+ * 歌词、进度与控制换成公用组件，以便和其它样式共用一份行为。
  */
 @Composable
-fun NativeNowPlaying(
+fun Md3NowPlaying(
     state: NowPlayingUiState,
     actions: NowPlayingActions,
     collapseGesture: Modifier,
@@ -251,3 +251,4 @@ fun NativeNowPlaying(
         }
     }
 }
+

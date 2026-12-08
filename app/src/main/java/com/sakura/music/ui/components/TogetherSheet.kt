@@ -4,11 +4,14 @@ import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -129,7 +132,21 @@ fun TogetherSheet(
     }
 
     SheetScaffold(title = "一起听", onDismiss = onDismiss) {
-        Column(modifier = Modifier.padding(bottom = 16.dp)) {
+        /*
+         * 外层加 `verticalScroll`。
+         *
+         * 房间面板里有房间码、成员列表、若干按钮，竖屏底部弹层能撑开没问题，
+         * 但横屏走右侧面板时高度是**固定**的（屏幕高减标题栏），内容超出
+         * 就直接被裁掉、没法滚。`weight(1f)` 让 `Column` 先拿到剩余高度，
+         * 再套滚动才能滚到底。
+         */
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 16.dp),
+        ) {
             val roomCode = code
 
             if (roomCode == null) {

@@ -115,6 +115,7 @@ import com.sakura.music.ui.screens.playlist.PlaylistScreen
 import com.sakura.music.ui.screens.search.SearchScreen
 import com.sakura.music.ui.screens.settings.SettingsScreen
 import com.sakura.music.ui.theme.AccentTheme
+import com.sakura.music.ui.theme.CustomAccent
 import com.sakura.music.ui.theme.SakuraTheme
 import java.util.concurrent.CancellationException
 import kotlin.math.roundToInt
@@ -385,7 +386,16 @@ private fun PlayerHost(
 @Composable
 fun SakuraRoot(container: AppContainer) {
     val accent by container.settings.accent
-        .collectAsStateWithLifecycle(initialValue = AccentTheme.Sakura)
+        .collectAsStateWithLifecycle(initialValue = AccentTheme.Default)
+    /*
+     * 自定义配色的两个色值。
+     *
+     * 初值取桌面端 `DEFAULT_CUSTOM_ACCENT` 那一对（深海），和
+     * `SakuraTheme` 的默认参数一致——首帧不会闪一下别的颜色。
+     */
+    val customAccent by container.settings.customAccent.collectAsStateWithLifecycle(
+        initialValue = CustomAccent.DefaultPrimary to CustomAccent.DefaultSecondary,
+    )
     val themeMode by container.settings.themeMode
         .collectAsStateWithLifecycle(initialValue = ThemeMode.System)
     val auth by container.authRepository.state.collectAsStateWithLifecycle()
@@ -455,7 +465,7 @@ fun SakuraRoot(container: AppContainer) {
         LocalAppContainer provides container,
         LocalMusicController provides musicController,
     ) {
-        SakuraTheme(accent = accent, darkTheme = themeMode.isDark()) {
+        SakuraTheme(accent = accent, customAccent = customAccent, darkTheme = themeMode.isDark()) {
             Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = MaterialTheme.colorScheme.background,

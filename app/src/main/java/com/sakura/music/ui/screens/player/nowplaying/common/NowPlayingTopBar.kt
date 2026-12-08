@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Flare
 import androidx.compose.material.icons.rounded.Groups
@@ -72,9 +73,9 @@ import com.sakura.music.ui.screens.player.nowplaying.OutputTarget
 /** 每种播放页样式的小图标，顶栏菜单与设置页共用。 */
 val NowPlayingStyle.icon: ImageVector
     get() = when (this) {
-        NowPlayingStyle.Native -> Icons.Rounded.MusicNote
-        NowPlayingStyle.Classic -> Icons.Rounded.Album
-        NowPlayingStyle.Immersive -> Icons.Rounded.AutoAwesome
+        // 经典：取「经典」本义——典籍、传世之作，用翻开的书本。
+        NowPlayingStyle.Classic -> Icons.Rounded.AutoStories
+        NowPlayingStyle.Md3 -> Icons.Rounded.MusicNote
         NowPlayingStyle.Nebbia -> Icons.Rounded.WaterDrop
         NowPlayingStyle.Lumiere -> Icons.Rounded.Flare
         NowPlayingStyle.Machi -> Icons.Rounded.LocationCity
@@ -84,6 +85,9 @@ val NowPlayingStyle.icon: ImageVector
 val TopBarHorizontalPadding = 16.dp
 
 private val ActionWidth = 48.dp
+
+/** 状态胶囊与右侧按钮之间的间隔；算胶囊最大宽度时必须一起扣掉。 */
+private val StatusChipGap = 6.dp
 
 /**
  * 状态胶囊的最小宽度。
@@ -99,7 +103,7 @@ private val StatusChipMin = 100.dp
 /**
  * 顶栏无视各样式容器自己的左右留白，始终贴到屏幕上统一的 [TopBarHorizontalPadding]。
  *
- * 外层 Column 常带一整圈 content padding（原生 24dp、经典 20/34dp 等），顶栏作为它的
+ * 外层 Column 常带一整圈 content padding（MD3 24dp、经典 20/34dp 等），顶栏作为它的
  * 第一个子项会被一起推进去。这里把测量宽度补回差值、再平移回去：父容器看到的仍是
  * 原本的可用宽度（不会撑宽布局），而顶栏内容按「屏宽 - 2 * 统一留白」排布。
  * 各样式的正文布局因此完全不用改。
@@ -139,7 +143,7 @@ private val ChipShape = RoundedCornerShape(16.dp)
  * 顶栏位置由本组件统一负责：调用方只需用 [outerHorizontalPadding] 声明外层容器给
  * 正文加的左右留白，不要再用 modifier 给顶栏单独加水平 padding。
  *
- * @param skin 原生页用 [NowPlayingSkin.Material]（跟主题色走）；
+ * @param skin MD3 页用 [NowPlayingSkin.Material]（跟主题色走）；
  *   网页端三套样式用 [NowPlayingSkin.Desktop]（深色玻璃、白字）。
  */
 @Composable
@@ -177,34 +181,49 @@ fun NowPlayingTopBar(
             .fillMaxWidth()
             .padding(top = 6.dp),
     ) {
-        // 收起、样式选择、更多是三个固定按钮，效果设置只有网页端效果才有。
-        val fixedWidth = ActionWidth * (3 + if (onOpenEffectSettings != null) 1 else 0)
         /*
-         * 状态胶囊**按剩余空间自适应宽度**。
+         * 右侧按钮分两档，取舍顺序明确：
          *
-         * 原来固定 `widthIn(max = 140.dp)`：内容短（「跟随 小文」）时胶囊两侧
-         * 空着一截，内容长（「正在投放到「Sakura.小文的Redmi 智能电视 A Pro
-         * 55英寸」」）时被硬截成省略号——明明右边一大片空白，却显示不下。
-         *
-         * 现在把「右侧按钮之外的所有空间」都给胶囊：右侧最少保留
-         * [minActionReserve]（样式 + 更多两枚，它们不可省），剩下的全归胶囊。
-         * 内容放得下就完整显示，放不下才省略。
+         * - **不可省**：样式选择、更多。更多是溢出菜单的唯一入口，
+         *   一旦被挤出屏幕，收进它里面的入口就再也找不回来——所以它永远画。
+         * - **可省**：一起听、播放设备、效果设置。放不下就一律收进「更多」。
          */
-        val minActionReserve = ActionWidth * 2
-        val chipMaxWidth = if (hasStatus) {
-            (maxWidth - ActionWidth - minActionReserve).coerceAtLeast(StatusChipMin)
-        } else {
-            0.dp
-        }
+        val effectSlot = if (onOpenEffectSettings != null) 1 else 0
+        /** 收起按钮 + 右侧两枚不可省的按钮。 */
+        val essentialWidth = ActionWidth * 3
         /*
          * 右侧按钮的取舍：先假设胶囊只占最小宽度 [StatusChipMin]，
          * 看剩下的空间够放几枚。这样「一起听」「投屏」不会因为胶囊变长而
          * 突然消失——它们只跟最小占用有关。
          */
-        val room = maxWidth - fixedWidth - (if (hasStatus) StatusChipMin + 6.dp else 0.dp)
+        val room = maxWidth - essentialWidth - (if (hasStatus) StatusChipMin + StatusChipGap else 0.dp)
         val showTogether = room >= ActionWidth
         val showDevices = room >= ActionWidth * 2
-        val hasOverflow = !showTogether || !showDevices
+        val showEffect = effectSlot == 1 && room >= ActionWidth * 3
+        val hasOverflow = !showTogether || !showDevices || (effectSlot == 1 && !showEffect)
+        /*
+         * 胶囊能长到多宽：扣掉收起按钮与**所有真正会画出来的**右侧按钮。
+         *
+         * 早先这里只扣了「样式 + 更多」两枚（原来的 `minActionReserve`），
+         * 而一起听 / 播放设备其实也画在右边，于是胶囊一路长到把这两枚挤出去，
+         * 最右边的「更多」被推出屏幕——收在它里面的入口全部失联。
+         *
+         * 现在按实际可见枚数算，胶囊吃完剩下的空间就停，右边一枚都不会被顶掉。
+         */
+        val visibleActions = 2 +
+            (if (showEffect) 1 else 0) +
+            (if (showTogether) 1 else 0) +
+            (if (showDevices) 1 else 0)
+        /*
+         * 扣掉：收起按钮、所有可见的右侧按钮、以及胶囊自己右侧那 6dp 间隔。
+         * 少扣这 6dp，胶囊就会把右边顶出屏幕一点点——正是「更多」被切掉的那种。
+         */
+        val chipMaxWidth = if (hasStatus) {
+            (maxWidth - ActionWidth * (1 + visibleActions) - StatusChipGap)
+                .coerceAtLeast(StatusChipMin)
+        } else {
+            0.dp
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -259,20 +278,23 @@ fun NowPlayingTopBar(
                             else -> actions.stopRadio
                         },
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(StatusChipGap))
                 }
             }
 
             Spacer(Modifier.weight(1f))
 
             // 效果设置跟样式选择是一对，摆在它左边，不混进右边那排页面操作里。
-            onOpenEffectSettings?.let { open ->
-                IconButton(onClick = open) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = "效果设置",
-                        tint = tint,
-                    )
+            // 空间不够时它和一起听 / 播放设备一样收进「更多」，绝不挤掉「更多」本身。
+            if (showEffect) {
+                onOpenEffectSettings?.let { open ->
+                    IconButton(onClick = open) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "效果设置",
+                            tint = tint,
+                        )
+                    }
                 }
             }
 
@@ -289,11 +311,19 @@ fun NowPlayingTopBar(
                 DevicesButton(actions = actions, tint = tint)
             }
 
+            /*
+             * 「更多」永远最后一个画、永远不被折叠。
+             *
+             * 它是溢出菜单的唯一入口：被顶出屏幕，收进去的入口就再也点不到。
+             * 所以它的位置固定，由其它按钮让位，反过来不成立。
+             */
             OverflowMoreButton(
                 tint = tint,
                 hasOverflow = hasOverflow,
                 showTogether = showTogether,
                 showDevices = showDevices,
+                showEffect = showEffect,
+                onOpenEffectSettings = onOpenEffectSettings,
                 actions = actions,
             )
         }
@@ -623,6 +653,9 @@ private fun DevicesButton(actions: NowPlayingActions, tint: Color) {
 /**
  * 宽度够时「更多」照旧一键打开歌曲操作面板；放不下时先弹溢出菜单，
  * 把被折叠的页面操作列出来，歌曲操作作为最后一项，不额外多占一个按钮。
+ *
+ * 这枚按钮**不参与折叠**：它是溢出菜单的唯一入口，被挤出屏幕就等于
+ * 把收进去的入口全部弄丢。窄屏下让位的是「一起听」「播放设备」「效果设置」。
  */
 @Composable
 private fun OverflowMoreButton(
@@ -630,6 +663,8 @@ private fun OverflowMoreButton(
     hasOverflow: Boolean,
     showTogether: Boolean,
     showDevices: Boolean,
+    showEffect: Boolean,
+    onOpenEffectSettings: (() -> Unit)?,
     actions: NowPlayingActions,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -643,6 +678,18 @@ private fun OverflowMoreButton(
         }
         if (hasOverflow) {
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                // 效果设置只在带设置面板的网页端效果里有，折叠时排在最前——
+                // 它是当前样式的调参入口，比页面级操作更贴近此刻在做的事。
+                if (!showEffect && onOpenEffectSettings != null) {
+                    DropdownMenuItem(
+                        text = { Text("效果设置") },
+                        leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                        onClick = {
+                            expanded = false
+                            onOpenEffectSettings()
+                        },
+                    )
+                }
                 if (!showTogether) {
                     DropdownMenuItem(
                         text = { Text("一起听") },
