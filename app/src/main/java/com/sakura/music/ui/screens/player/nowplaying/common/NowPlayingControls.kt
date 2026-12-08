@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -202,6 +203,20 @@ fun DesktopSeekBlock(
     val shown = if (dragging) dragValue.toLong() else positionMs
     val max = durationMs.coerceAtLeast(1L)
 
+    /*
+     * 手势块要拿**最新**的回调，不能拿创建 `pointerInput` 时那一版。
+     *
+     * `pointerInput(max)` 只在 `max` 变化时重建，而宿主传进来的 `onScrub` /
+     * `onSeek` 每次重组都是新的闭包，内部绑定着当时的 `casting` 等状态。
+     * 直接闭包捕获的话，用户「先拖动、再开始投屏、又拖动」时，松手调到的
+     * 还是投屏之前那个 `onSeek`——它以为没在投屏，会顺手把 scrub 位置清掉，
+     * 进度条于是弹回设备还没跟上的旧位置。
+     *
+     * `rememberUpdatedState` 让手势块始终读最新值，重建与否都不影响。
+     */
+    val currentScrub by rememberUpdatedState(onScrub)
+    val currentSeek by rememberUpdatedState(onSeek)
+
     val height by animateDpAsState(
         targetValue = if (dragging) activeBarHeight else barHeight,
         animationSpec = tween(180),
@@ -223,7 +238,7 @@ fun DesktopSeekBlock(
                         fun update(x: Float) {
                             val fraction = (x / size.width.toFloat()).coerceIn(0f, 1f)
                             dragValue = fraction * max
-                            onScrub(dragValue.toLong())
+                            currentScrub(dragValue.toLong())
                         }
                         update(down.position.x)
                         while (true) {
@@ -233,8 +248,20 @@ fun DesktopSeekBlock(
                             update(change.position.x)
                             change.consume()
                         }
-                        onSeek(dragValue.toLong())
-                        onScrub(null)
+                        /*
+                         * 松手只上报 seek，**不要在这里顺手 `onScrub(null)`**。
+                         *
+                         * 拖动中的位置归这个组件管，松手后该显示哪个位置由宿主决定：
+                         * 本机 / 房间的 seek 是即时的，宿主会立刻清掉 scrub 位置；
+                         * 而投屏（妙播）的 seek 是「重新投送」，设备要 1~4 秒才从新
+                         * 位置出声，宿主必须把 scrub 位置留住，等设备追上来再交还。
+                         *
+                         * 早先这里多调了一次 `onScrub(null)`，把宿主刚设好的目标位置
+                         * 无条件清掉，进度条于是退回设备**还没跟上来**的旧位置——
+                         * 表现就是「拖到 2:30，松手弹回 0:50，过几秒又跳到 2:30」。
+                         * MD3 那条进度条没有这一句，所以它不出这个问题。
+                         */
+                        currentSeek(dragValue.toLong())
                         dragging = false
                     }
                 },
