@@ -1,5 +1,16 @@
 package com.sakura.music.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.rememberScrollState
@@ -66,20 +77,107 @@ internal fun SheetScaffold(
     title: String,
     onDismiss: () -> Unit,
     trailing: @Composable (() -> Unit)? = null,
+    /** 标题下的滑块（两栏切换用）。不传就没有这一行。 */
+    tabs: @Composable (() -> Unit)? = null,
+    /**
+     * 外层已经有 `ModalBottomSheet` 时传 false：只渲染标题 + 内容，不再套一层。
+     *
+     * 用它的场景是 [com.sakura.music.ui.components.OutputSheet]——那个面板要把
+     * 「在线设备」和「局域网」两栏放进**同一个** sheet 里滑动切换。各自套一层
+     * `ModalBottomSheet` 的话，切换只能「关掉一个再弹一个」，用户看到窗口闪一下。
+     */
+    wrapInSheet: Boolean = true,
+    /**
+     * 是否画标题行 + 滑块。
+     *
+     * 外层已经画过时传 false（比如 [com.sakura.music.ui.components.OutputSheet]
+     * 把两栏套在同一个壳里，标题和滑块由它统一出）。不传的话会重复一遍。
+     */
+    showHeader: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState()
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-        dragHandle = { BottomSheetDefaults.DragHandle() },
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+    if (!wrapInSheet) {
+        SheetBody(
+            title = title,
+            trailing = trailing,
+            tabs = tabs,
+            showHeader = showHeader,
+            content = content,
+        )
+        return
+    }
+    /*
+     * 走 [AdaptiveSheet]：窄屏从底部弹，宽屏（平板 / 横屏）从右侧滑出。
+     *
+     * 原来这里直接是 `ModalBottomSheet`。宽屏上它很别扭——横屏手机常常只有
+     * 400dp 高，底部弹层一展开就吃掉大半个屏幕，上面剩一条缝，列表还得在缝里滚。
+     * 宽屏的富余在横向，所以侧边面板才对。
+     */
+    AdaptiveSheet(onDismiss = onDismiss) {
+        SheetBody(
+            title = title,
+            trailing = trailing,
+            tabs = tabs,
+            showHeader = showHeader,
+            content = content,
+        )
+    }
+}
+
+/**
+ * [SheetScaffold] 的内容体：标题行 + 可选滑块 + 分隔线 + 内容。
+ *
+ * 不再自己加 `navigationBarsPadding`：窄屏由 `ModalBottomSheet` 负责，
+ * 宽屏由 `AdaptiveSheet` 的侧边面板负责。两处都加会叠成双份，侧边面板
+ * 底部会莫名多出一截空白。
+ */
+@Composable
+internal fun SheetBody(
+    title: String,
+    trailing: @Composable (() -> Unit)? = null,
+    tabs: @Composable (() -> Unit)? = null,
+    /**
+     * false 时标题文字和滑块都不画（外层已经画过）。
+     *
+     * **但 `trailing` 照画**——它是「重新扫描」这类功能按钮，不是标题装饰。
+     * 曾经跟着一起丢过，结果局域网那栏的刷新按钮凭空消失。
+     *
+     * 位置固定在 × 的**左边**：用户要求「刷新的按钮放到那个叉号的左边」。
+     * 关闭是「离开这个面板」，刷新是「在这个面板里重做一次」，前者在最外侧，
+     * 后者挨着它，视觉上也符合「越靠右越接近退出」的惯例。
+     */
+    showHeader: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    /*
+     * 根容器必须 `fillMaxHeight`。
+     *
+     * 不填满的话，下面那个 `Box(Modifier.weight(1f))` 拿不到「剩余高度」——
+     * `weight` 分配的是父容器高度减去固定子项之后的余量，父容器自己没有确定
+     * 高度时余量算不出来，内容就被压到很小甚至 0，底部的「停止全部投放」
+     * 直接被截掉（用户实测到的那张截图）。
+     *
+     * 窄屏底部弹层里父级是 `ModalBottomSheet`，它按内容测量，`fillMaxHeight`
+     * 在那种场合等价于「按需撑开」，不会撑爆——内容自己的 `heightIn(max)`
+     * 仍然生效。
+     */
+    Column(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
+        /*
+         * 标题行只在 `showHeader = true` 时画。
+         *
+         * `showHeader = false` 意味着「外层已经有一套标题行了」（`OutputSheet`
+         * 把两栏套在同一个壳里），这时连按钮也不能画——否则会出现两行按钮：
+         * 上面一行是外层的「刷新 + ×」，下面又冒出一行一模一样的。
+         * 用户实测截图里正是这个：标题下面多出一条刷新和叉号。
+         *
+         * 所以「功能按钮不能跟着丢」这条要由**外层**保证：`OutputSheet` 在
+         * 套 `LanSheet` 时得自己把刷新按钮传进它那层 `SheetBody` 的 `trailing`。
+         */
+        if (showHeader) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 24.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
+                    .padding(start = 24.dp, end = 12.dp, top = 8.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -87,10 +185,182 @@ internal fun SheetScaffold(
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
+                // 刷新在左，关闭在右。
                 trailing?.invoke()
+                /*
+                 * 侧边面板的关闭按钮。
+                 *
+                 * 长在标题行最右侧而不是浮在面板右上角：浮着会和标题文字抢位置
+                 * （长标题会被压短），长在行内则永远有一格是它自己的。
+                 *
+                 * 窄屏（底部弹层）下 `LocalSheetClose` 是 null——那种形态下滑走
+                 * 或点遮罩就关了，再加个 × 是多余的。
+                 */
+                LocalSheetClose.current?.let { close ->
+                    IconButton(onClick = close) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            if (tabs != null) {
+                tabs()
+                Spacer(Modifier.height(10.dp))
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        }
+        /*
+         * 内容区吃掉标题行以下的全部剩余高度。
+         *
+         * 用 `weight(1f)` 而不是让内容自己 `fillMaxHeight()`：侧边面板的高度是
+         * 铺满的（可能 900dp 以上），内容若只按自己的 `heightIn(max = 560.dp)`
+         * 排，底部那些「停止全部投放」之类的按钮就被挤出可见区——用户实测到的
+         * 那张截图就是按钮露半截、下面看不见。
+         *
+         * 内容自己仍然可以滚动（`verticalScroll`），这里只是给它一个**明确的
+         * 可用高度**，让 `weight` 在它内部也能生效。
+         */
+        Box(modifier = Modifier.weight(1f)) {
             content()
+        }
+    }
+}
+
+/**
+ * 「在线设备 / 局域网」两栏切换滑块。
+ *
+ * 对齐桌面端 `DevicesView.vue` 的那条 `.tabs`：两栏一次只显示一栏，
+ * 拇指滑到选中那一侧。
+ *
+ * ## 为什么必须分开
+ *
+ * 这两类设备的语义差得太远：
+ *
+ * - **在线设备**（跑着 Sakura 的客户端）靠网关 SSE，能跟随、能转队列、能遥控；
+ * - **局域网设备**（DLNA / 妙播）是哑渲染器，只能投送，能读的只有播放状态和音量。
+ *
+ * 并排放在同一屏里，用户会以为局域网电视也能「跟随」。分开之后，
+ * 同一个入口仍然只有一处（用户想的是「把声音放到别的设备上」，
+ * 不该先分辨对面那台跑没跑 Sakura），但不会混。
+ *
+ * @param count 该栏的设备数。0 时显示 0，不隐藏——「这一栏是空的」
+ *   本身就是信息（说明还没发现设备，而不是这一栏不存在）。
+ * @param live 该栏有设备正在播放/投放。切到另一栏时也要能看见，
+ *   否则用户会以为投放断了。
+ */
+@Composable
+internal fun OutputTabSlider(
+    selected: OutputTab,
+    accountCount: Int,
+    lanCount: Int,
+    accountLive: Boolean,
+    lanLive: Boolean,
+    onSelect: (OutputTab) -> Unit,
+    /** 局域网全部关闭时整条滑块不出现：只留在线设备一栏。 */
+    visible: Boolean = true,
+) {
+    if (!visible) return
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .height(44.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        val half = maxWidth / 2
+        val offset by animateDpAsState(
+            targetValue = if (selected == OutputTab.Account) 0.dp else half,
+            animationSpec = tween(220, easing = FastOutSlowInEasing),
+            label = "outputTabThumbOffset",
+        )
+        // 拇指：半宽减去两侧 3dp 的内缩。
+        Box(
+            modifier = Modifier
+                .offset(x = offset)
+                .width(half)
+                .fillMaxHeight()
+                .padding(3.dp)
+                .clip(RoundedCornerShape(19.dp))
+                .background(MaterialTheme.colorScheme.primaryContainer),
+        )
+        Row(modifier = Modifier.fillMaxSize()) {
+            OutputTabButton(
+                label = "在线设备",
+                count = accountCount,
+                live = accountLive,
+                active = selected == OutputTab.Account,
+                onClick = { onSelect(OutputTab.Account) },
+                modifier = Modifier.weight(1f),
+            )
+            OutputTabButton(
+                label = "局域网",
+                count = lanCount,
+                live = lanLive,
+                active = selected == OutputTab.Lan,
+                onClick = { onSelect(OutputTab.Lan) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+/** 滑块的两栏。 */
+enum class OutputTab { Account, Lan }
+
+@Composable
+private fun OutputTabButton(
+    label: String,
+    count: Int,
+    live: Boolean,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(19.dp))
+            .clickable(onClick = onClick),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (active) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+        /*
+         * 「这一栏正在放」的小圆点。
+         *
+         * 切到另一栏时它还在，用户就不会以为投放断了——这是桌面端
+         * `lanCasting` 那个 `tab-live` 的同一个作用。
+         */
+        if (live) {
+            Spacer(Modifier.width(5.dp))
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+            )
         }
     }
 }

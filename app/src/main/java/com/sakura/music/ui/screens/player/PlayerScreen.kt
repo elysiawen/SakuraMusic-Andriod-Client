@@ -64,6 +64,9 @@ import com.sakura.music.ui.appContainer
 import com.sakura.music.ui.components.AddToPlaylistSheet
 import com.sakura.music.ui.components.ChoiceSheet
 import com.sakura.music.ui.components.DeviceSheet
+import com.sakura.music.ui.components.OutputSheet
+import com.sakura.music.ui.components.OutputTab
+import com.sakura.music.ui.components.LanSheet
 import com.sakura.music.ui.components.PlaybackErrorCard
 import com.sakura.music.ui.components.QueueSheet
 import com.sakura.music.ui.components.SnackbarMessages
@@ -72,6 +75,7 @@ import com.sakura.music.ui.components.TrackActionsSheet
 import com.sakura.music.ui.navigation.SakuraNavigator
 import com.sakura.music.ui.screens.player.nowplaying.NowPlayingActions
 import com.sakura.music.ui.screens.player.nowplaying.NowPlayingUiState
+import com.sakura.music.ui.screens.player.nowplaying.OutputTarget
 import com.sakura.music.ui.screens.player.nowplaying.common.NowPlayingSystemBars
 import com.sakura.music.ui.screens.player.nowplaying.common.subtitleWithLinks
 import com.sakura.music.ui.screens.player.nowplaying.styles.ClassicNowPlaying
@@ -120,6 +124,7 @@ fun PlayerScreen(onCollapse: () -> Unit, navigator: SakuraNavigator) {
     var showActions by remember { mutableStateOf(false) }
     var showAddToPlaylist by remember { mutableStateOf(false) }
     var showDevices by remember { mutableStateOf(false) }
+    var showLan by remember { mutableStateOf(false) }
     var showTogether by remember { mutableStateOf(false) }
 
     // 打开音质面板时按需补一次单曲详情：旧存档 / 播放历史里的曲目常常没带 qualitySizes，
@@ -130,6 +135,17 @@ fun PlayerScreen(onCollapse: () -> Unit, navigator: SakuraNavigator) {
 
     // 拖动进度时歌词跟着走（但不打扰播放器）；松手后回到真实进度。
     var scrubPosition by remember { mutableStateOf<Long?>(null) }
+
+    /*
+     * 投屏时「已经下发、但设备还没跟上」的目标位置。
+     *
+     * 和 `scrubPosition` 分开是因为后者在**拖动过程中**一直在变（每移动一个
+     * 像素就调一次 `scrub`）。如果直接拿它当 `LaunchedEffect` 的 key，等待
+     * 逻辑会被不停地重启，永远等不到设备追上。
+     *
+     * 这个只在**松手**那一刻赋值，是「承诺给用户的最终位置」。
+     */
+    var castSeekTarget by remember { mutableStateOf<Long?>(null) }
 
     /*
      * 房间接管期间，传输控制与进度**一律走房间**。
@@ -175,16 +191,99 @@ fun PlayerScreen(onCollapse: () -> Unit, navigator: SakuraNavigator) {
         }
     }
 
-    fun seekTo(positionMs: Long) {
-        if (seatHere) {
-            container.roomSync.seek(positionMs / 1000.0)
+    /*
+     * 局域网投放的状态。
+     *
+     * 投放期间本机是被我们暂停掉的，所以传输控制、进度、播放态一律指向**那台设备**：
+     * 照本机显示的话，用户看到的是「进度条不动、按播放没反应」，会以为投送失败了。
+     */
+    val castingIds by container.lanCasting.activeIds.collectAsStateWithLifecycle()
+    val castingAggregate by container.lanCasting.aggregate.collectAsStateWithLifecycle()
+    val castingDevices by container.lanCasting.devices.collectAsStateWithLifecycle()
+    val casting = castingIds.isNotEmpty()
+
+    /*
+     * 正在跟随本机的设备（对齐桌面端 `useOutputHub.ts:101`）。
+     *
+     * 胶囊要显示「有谁在跟我」：用户关掉手机声音时得知道另一台也会跟着停。
+     */
+    val followerTargets by container.connectSync.followers.collectAsStateWithLifecycle()
+
+    /**
+     * 投放目标的描述，文案照桌面端 `useOutputHub.ts:335` 的 `summary`。
+     *
+     * 桌面端只有两种说法：
+     * - 一台：`投送到 {名字}`
+     * - 多台：`{N} 台设备投送中`
+     *
+     * 安卓端原来写「正在投放到「名字」」，比桌面端长一截，还多了层引号——
+     * 胶囊本来就窄，这些字全是从「名字能不能显示完整」里挤出来的。
+     *
+     * 名字拿不到时（设备列表还没刷新到这台）退回数量说法，不要显示空字符串：
+     * 胶囊会变成一个只有图标的空壳，用户看不出在投给谁。
+     */
+    /**
+     * 投送目标明细，用于下拉逐台断开（对齐桌面端 `castTargets`）。
+     *
+     * 顺序按 `castingIds` 来——那是投放顺序，第一台是主设备。
+     */
+    val castTargets = remember(castingIds, castingDevices) {
+        castingIds.map { id ->
+            OutputTarget(
+                id = id,
+                label = castingDevices.firstOrNull { it.id == id }?.name ?: "局域网设备",
+            )
+        }
+    }
+
+    val castingText = remember(castingIds, castingDevices) {
+        if (castingIds.isEmpty()) {
+            null
         } else {
-            container.playbackCenter.seekTo(positionMs)
+            val names = castingIds.mapNotNull { id -> castingDevices.firstOrNull { it.id == id }?.name }
+            when {
+                names.isEmpty() -> "${castingIds.size} 台设备投送中"
+                names.size == 1 -> "投送到 ${names.first()}"
+                else -> "${names.size} 台设备投送中"
+            }
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        when {
+            // 投放优先于房间：两者不会同时成立（房间席位要求本机在放），
+            // 但真撞上时用户点的是屏幕上的进度条，那一条属于正在出声的那台设备。
+            casting -> {
+                /*
+                 * **投屏时拖完进度条不要立刻把 `scrubPosition` 清掉。**
+                 *
+                 * 妙播的 seek 是「重新投送」：`MiPlayTarget.seek()` 内部会走
+                 * `load()`，重新下载（命中缓存时省掉）+ 重新编码 + 重锚推流。
+                 * 实测从松手到设备真的从新位置出声要 **1~4 秒**。
+                 *
+                 * 原来的写法是松手立刻 `scrubPosition = null`，进度条于是
+                 * 退回 `castingPositionMs`——也就是设备**还没跟上来**的旧位置，
+                 * 视觉上是「拖到 2:30，松手弹回 0:50，过几秒又跳到 2:30」。
+                 * 用户的原话是「会延迟跳过去，不跟手」。
+                 *
+                 * 现在把目标位置留住，等设备上报的进度追上来再交还控制权
+                 * （见下面的 `LaunchedEffect`）。
+                 */
+                scrubPosition = positionMs
+                castSeekTarget = positionMs
+                scope.launch { container.lanCasting.seek(positionMs / 1000.0) }
+            }
+            seatHere -> container.roomSync.seek(positionMs / 1000.0)
+            else -> container.playbackCenter.seekTo(positionMs)
         }
     }
 
     fun toggleTransport() {
-        if (seatHere) container.roomSync.toggle() else container.playbackCenter.toggle()
+        when {
+            casting -> scope.launch { container.lanCasting.toggle() }
+            seatHere -> container.roomSync.toggle()
+            else -> container.playbackCenter.toggle()
+        }
     }
 
     fun previousTrack() {
@@ -257,7 +356,51 @@ fun PlayerScreen(onCollapse: () -> Unit, navigator: SakuraNavigator) {
         )
     }
 
-    val shownPosition = scrubPosition ?: state.positionMs
+    /*
+     * 页面上的「当前进度」。
+     *
+     * 投放期间本机是被我们暂停掉的，位置停在下发投放的那一刻；照它画的话进度条会
+     * 冻在那里，用户以为投送失败了。所以投放时改取设备上报的进度。
+     */
+    val castingPositionMs = ((castingAggregate?.positionSeconds ?: 0.0) * 1000).toLong()
+    val effectivePositionMs = if (casting) castingPositionMs else state.positionMs
+    val shownPosition = scrubPosition ?: effectivePositionMs
+    /*
+     * 投屏拖完进度条后，等设备真的跟上来了再把控制权交还。
+     *
+     * 妙播的 seek 是「重新投送」，松手到出声要 1~4 秒。这期间一直显示用户
+     * 拖到的那个位置，进度条才不「弹回去再跳过来」。
+     *
+     * 判据是「设备上报的进度已经接近目标」——差 1.5 秒以内就算追上
+     * （轮询 2 秒一次，加上起播抖动，这个容差足够）。
+     *
+     * **key 只放 `castSeekTarget`**（松手那一刻的目标位置），不要放
+     * `scrubPosition`（拖动中每像素都变）或 `castingPositionMs`（每轮轮询
+     * 都变）——把它们放进 key 会让这个 effect 不停重启，下面的等待永远走
+     * 不到，设备 seek 失败时进度条就永久冻住了。
+     *
+     * 超时同样必要：设备真的 seek 不成功时，宁可让进度条跳回真实位置，
+     * 也不能一直骗用户「正在跳过去」。6 秒覆盖实测最慢的 4 秒。
+     */
+    LaunchedEffect(castSeekTarget) {
+        val target = castSeekTarget ?: return@LaunchedEffect
+        if (!casting) {
+            castSeekTarget = null
+            return@LaunchedEffect
+        }
+        val deadline = System.currentTimeMillis() + 6_000
+        while (System.currentTimeMillis() < deadline) {
+            /*
+             * 每 200ms 读一次最新的聚合进度（而不是把 `castingPositionMs`
+             * 放进 key）：既能及时交还，又不会重启这个 effect。
+             */
+            val now = ((castingAggregate?.positionSeconds ?: 0.0) * 1000).toLong()
+            if (kotlin.math.abs(now - target) < 1_500L) break
+            kotlinx.coroutines.delay(200)
+        }
+        scrubPosition = null
+        castSeekTarget = null
+    }
     val syncedLyrics = LrcParser.isSynced(state.lyric)
     val currentLyricIndex = if (state.lyric.isEmpty()) {
         -1
@@ -275,12 +418,21 @@ fun PlayerScreen(onCollapse: () -> Unit, navigator: SakuraNavigator) {
     val uiState = NowPlayingUiState(
         track = track,
         subtitle = subtitle,
-        positionMs = state.positionMs,
+        // 投放期间进度与播放态取设备的：本机已经被暂停，照本机画就是错的。
+        positionMs = effectivePositionMs,
         shownPositionMs = shownPosition,
         scrubbing = scrubPosition != null,
-        durationMs = state.durationMs,
-        isPlaying = state.isPlaying,
-        isBuffering = state.isBuffering,
+        durationMs = if (casting) {
+            (castingAggregate?.durationSeconds ?: 0.0).let { if (it > 0) (it * 1000).toLong() else state.durationMs }
+        } else {
+            state.durationMs
+        },
+        isPlaying = if (casting) castingAggregate?.playing == true else state.isPlaying,
+        isBuffering = if (casting) {
+            castingAggregate?.state == "TRANSITIONING"
+        } else {
+            state.isBuffering
+        },
         showBuffering = showBuffering,
         trial = state.trial,
         lyrics = state.lyric,
@@ -302,13 +454,22 @@ fun PlayerScreen(onCollapse: () -> Unit, navigator: SakuraNavigator) {
         radioLabel = state.radio?.let { "${it.platform.label}电台" },
         isFavorite = isFavorite,
         style = style,
+        casting = casting,
+        castingText = castingText,
+        followers = followerTargets.map { OutputTarget(it.deviceId, it.name) },
+        castTargets = castTargets,
     )
 
     val actions = NowPlayingActions(
         collapse = onCollapse,
         seek = {
             seekTo(it)
-            scrubPosition = null
+            /*
+             * 本机 / 房间的 seek 是即时的，松手就能交还控制权；
+             * 投屏要等设备跟上来（`seekTo` 里已经留住了 scrub 位置，
+             * 由 `LaunchedEffect` 在进度追上后清掉）。
+             */
+            if (!casting) scrubPosition = null
         },
         scrub = { scrubPosition = it },
         toggle = ::toggleTransport,
@@ -337,6 +498,43 @@ fun PlayerScreen(onCollapse: () -> Unit, navigator: SakuraNavigator) {
         openAlbum = { platform, id, name -> navigator.openAlbum(platform, id, name) },
         stopFollow = { container.connectSync.stopFollow() },
         stopRadio = { container.playbackCenter.stopRadio() },
+        stopCasting = {
+            scope.launch {
+                container.lanCasting.release()
+                message = "已停止投放"
+            }
+        },
+        /*
+         * 断开指定的那一台（对齐桌面端 `detachCast(id)`）。
+         *
+         * `release(null)` 是全部断开，`release(id)` 只断那一台——多台一起投时
+         * 用户可能只想关掉电视、让音箱继续。
+         */
+        detachCasting = { id ->
+            scope.launch {
+                if (id == null) {
+                    container.lanCasting.release()
+                    message = "已停止全部投放"
+                } else {
+                    container.lanCasting.release(id)
+                    val name = castTargets.firstOrNull { it.id == id }?.label
+                    message = if (name != null) "已断开「$name」" else "已断开该设备"
+                }
+            }
+        },
+        /*
+         * 请某台设备停止跟随本机（对齐桌面端 `stopFollower(id)`）。
+         *
+         * 协议里没有「踢掉跟随者」的专用指令，走的是给对方发 `unfollow`——
+         * 和 `ConnectSync` 防循环时用的是同一条路径（见 `castTrack` 那段）。
+         */
+        stopFollower = { id ->
+            scope.launch {
+                container.connectSync.requestUnfollow(id)
+                val name = followerTargets.firstOrNull { it.deviceId == id }?.name
+                message = if (name != null) "已让「$name」停止跟随" else "已停止跟随"
+            }
+        },
         setStyle = { picked -> scope.launch { container.settings.setNowPlayingStyle(picked) } },
         toggleFavorite = {
             scope.launch {
@@ -541,10 +739,21 @@ fun PlayerScreen(onCollapse: () -> Unit, navigator: SakuraNavigator) {
         )
     }
 
-    if (showDevices) {
-        DeviceSheet(
-            onDismiss = { showDevices = false },
+    /*
+     * 「把声音放到别的设备上」：一个面板、两栏（在线设备 / 局域网）。
+     *
+     * 原来这里是两个独立的 `ModalBottomSheet`，切换时「关掉一个再弹一个」，
+     * 用户看到窗口闪一下。合成 [OutputSheet] 之后切换只是内容区横向滑过去，
+     * 窗口本身不动。
+     */
+    if (showDevices || showLan) {
+        OutputSheet(
+            onDismiss = {
+                showDevices = false
+                showLan = false
+            },
             onMessage = { message = it },
+            initialTab = if (showLan) OutputTab.Lan else OutputTab.Account,
         )
     }
 

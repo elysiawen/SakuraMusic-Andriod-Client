@@ -16,6 +16,7 @@ import com.sakura.music.data.connect.TransferPayload
 import com.sakura.music.data.connect.VolumePayload
 import com.sakura.music.data.connect.toTrackSummary
 import com.sakura.music.data.connect.toUnifiedTrack
+import com.sakura.music.core.lan.LanPlayback
 import com.sakura.music.data.model.Quality
 import com.sakura.music.data.model.UnifiedTrack
 import com.sakura.music.data.prefs.PlayMode
@@ -25,11 +26,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlin.math.abs
 import kotlinx.coroutines.launch
@@ -85,6 +89,31 @@ class ConnectSync(
      * 由它调用 `join` 接席位——名字、设备形态、个人现场都由那台设备如实处理。
      */
     private val onTakeSeat: () -> Unit = {},
+    /**
+     * 当前的投送进度（没有在投放时返回 null）。
+     *
+     * 用 lambda 而不是直接传 `LanCasting`：容器里 `ConnectSync` 比 `LanCasting`
+     * 先构造（后者依赖前者要用的 `playbackCenter` 等），直接传会形成循环。
+     *
+     * 为什么要它：投放期间本机播放器是暂停的，`currentPositionMs()` 冻住不动，
+     * 上报出去的进度也就冻住——别的设备看到的那台机器「进度条不变」。
+     * 详见 [snapshot] 的说明。
+     */
+    private val castingProgress: () -> LanPlayback? = { null },
+    /**
+     * 投送状态的**流**，用来监听播放/暂停的变化。
+     *
+     * 和 [castingProgress] 的区别：那个是「此刻读一次」，够 [snapshot] 用；
+     * 这个是「变了通知我」，够触发上报用。
+     *
+     * 为什么必须单独给：投放时本机播放器是暂停的，`playback.state` 不变化，
+     * 上面那条 `playback.state.collect` 永远不会触发——用户点了暂停，
+     * 命令送到设备了，但**没有任何东西通知这里重报一次**，别的设备看到的
+     * 还是「在放」。详见 [init] 里那段说明。
+     *
+     * 为 null 表示没有投送能力（测试里构造时就是这样）。
+     */
+    private val castingProgressFlow: (() -> Flow<LanPlayback?>)? = null,
 ) {
 
     /** 音质只用于上报显示，跟着设置走。 */
@@ -101,6 +130,32 @@ class ConnectSync(
 
     /** 非 null 表示正在跟随。界面据此显示状态与「停止」入口。 */
     val following: StateFlow<FollowTarget?> = _following.asStateFlow()
+
+    /**
+     * 正在跟随**本机**的设备。
+     *
+     * 对齐桌面端 `useOutputHub.ts:101` 的 `followers`：判据是对端上报的
+     * `state.following == 本机 deviceId`——每台设备都会把「我在跟着谁」写进
+     * 自己的广播，所以这里读到的是对方亲口说的，不靠猜。
+     *
+     * **离线的不列**：它连不上，列出来只会让人以为还在同步。
+     *
+     * 顶栏胶囊要用它——「有别的设备在跟我」是用户需要知道的事，
+     * 否则他关掉手机声音时不知道另一台也会跟着停。
+     */
+    val followers: StateFlow<List<FollowTarget>> = client.devices
+        .map { devices ->
+            val selfId = client.deviceId
+            // 没连上时 selfId 是空串，`following == ''` 会误匹配，先挡掉。
+            if (selfId.isEmpty()) {
+                emptyList()
+            } else {
+                devices
+                    .filter { it.online && it.state?.following == selfId }
+                    .map { FollowTarget(it.deviceId, it.name) }
+            }
+        }
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     /** 正在跟随哪台设备。跟随 = 本机变成对方的镜像输出：曲目、播放态、进度都跟着它走。 */
     data class FollowTarget(val deviceId: String, val name: String)
@@ -187,6 +242,33 @@ class ConnectSync(
                 }
                 .distinctUntilChanged()
                 .collectLatest {
+                    delay(CHANGE_DEBOUNCE_MS)
+                    report()
+                }
+        }
+
+        /*
+         * **投放期间的播放/暂停也要触发上报。**
+         *
+         * 上面那条只盯 `playback.state`，而投放时本机播放器是 `pause()` 的
+         * （避免手机和电视两个不同步的声源同时响）——它的 `isPlaying` 从头到尾
+         * 都是 false，`distinctUntilChanged()` 之后再也不发。于是用户点了暂停，
+         * 命令确实送到设备了，`lanCasting` 的 `_nowPlaying` 也改了，但**没有任何
+         * 东西通知 `ConnectSync` 去重报一次**，别的设备看到的还是「在放」。
+         *
+         * 用户的原话：「投送的时候就是暂停，它这个暂停好像不会上报，别的设备
+         * 看这个设备还在继续放，实际上这个已经被暂停了。」
+         *
+         * 所以这里单独订阅投放状态里的 `playing`：它一变就报一次。
+         * 只取 `playing` 而不是整个 `LanPlayback`——后者带进度，每 250ms 外推
+         * 一次，拿它做 `distinctUntilChanged` 等于每 250ms 报一次，太费。
+         */
+        scope.launch {
+            val flow = castingProgressFlow?.invoke() ?: return@launch
+            flow
+                .map { it?.state == "PLAYING" }
+                .distinctUntilChanged()
+                .collect {
                     delay(CHANGE_DEBOUNCE_MS)
                     report()
                 }
@@ -299,11 +381,20 @@ class ConnectSync(
      * 系统校时、睡眠唤醒会让挂钟跳变，那会被误判成「用户拖了进度」。
      */
     private suspend fun detectDrift() {
-        if (!playback.state.value.isPlaying) return
+        /*
+         * 投放期间本机播放器是暂停的，`isPlaying` 为 false——照原来的判断
+         * 会直接 return，于是投放期间**一次都不补报**，「我的设备」页面上
+         * 那台设备的进度就彻底冻住。
+         *
+         * 投放时改用投送进度做基准：只要设备在放，就按投放的进度对表。
+         */
+        val casting = castingProgress()
+        val castingPlaying = casting?.state == "PLAYING"
+        if (!castingPlaying && !playback.state.value.isPlaying) return
         if (reportedAtMono == 0L) return
 
         val now = SystemClock.elapsedRealtime()
-        val actual = playback.currentPositionMs() / 1000.0
+        val actual = casting?.positionSeconds ?: (playback.currentPositionMs() / 1000.0)
         val expected = reportedPositionSec + (now - reportedAtMono) / 1000.0
         if (abs(actual - expected) <= DRIFT_THRESHOLD_SECONDS) return
 
@@ -315,12 +406,35 @@ class ConnectSync(
 
     private fun snapshot(): DeviceState {
         val state = playback.state.value
+        /*
+         * **投放期间位置要报投送进度，不能报本机播放器。**
+         *
+         * 投送的设计理念是「歌还在本机播，只是声音去了别处」——所以别的设备
+         * （以及「我的设备」页面）看到的进度应该像本机在放一样连续走。
+         *
+         * 但本机播放器在投放时是 `pause()` 的（否则手机和电视两个不同步的
+         * 声源同时响），`currentPositionMs()` 会一直停在按下投放那一刻。
+         * 用户实测到的就是「全屏播放页的进度条在动，但『我的设备』页面上
+         * 那台设备的进度数字不变」——前者读的是投送进度（带外推），
+         * 后者读的是这里上报的值。
+         *
+         * `lanCasting.aggregate` 已经是「设备上报 + 墙钟外推」的结果，
+         * 直接用它。
+         */
+        val casting = castingProgress()
         return DeviceState(
             track = state.current?.toTrackSummary(),
-            playing = state.isPlaying,
+            /*
+             * 投放期间「在放」的判定也要跟着投送走。
+             *
+             * 本机 `isPlaying` 是 false（暂停着），照实报的话别的设备会显示
+             * 「已暂停」，而电视明明在响。
+             */
+            playing = casting?.let { it.state == "PLAYING" } ?: state.isPlaying,
             // 直接读控制器：state.positionMs 由 400ms 轮询刷新，上报会最多差 400ms。
-            position = playback.currentPositionMs() / 1000.0,
-            duration = state.durationMs / 1000.0,
+            position = casting?.positionSeconds ?: (playback.currentPositionMs() / 1000.0),
+            duration = casting?.durationSeconds?.takeIf { it > 0 }
+                ?: (state.durationMs / 1000.0),
             volume = state.volume.toDouble(),
             quality = quality.value,
             queueLength = state.queue.size,
@@ -776,6 +890,18 @@ class ConnectSync(
             current = next
         }
     }
+
+    /**
+     * 请**另一台**设备停止跟随本机（对齐桌面端 `stopFollower(id)`）。
+     *
+     * 协议里没有「踢掉跟随者」的专用指令，走的是给对方发 `unfollow`——
+     * 对方收到后自己清掉跟随状态，效果和它自己点「停止跟随」一样。
+     * `ConnectSync` 防循环时用的也是这条路径（见 `startFollow` 里那段）。
+     *
+     * 只在「我在被别人跟随」时有意义：`followers` 非空时界面才给这个入口。
+     */
+    suspend fun requestUnfollow(deviceId: String): AckResult =
+        runCatching { remote(deviceId, "unfollow") }.getOrDefault(AckResult.Offline)
 
     fun stopFollow() {
         if (_following.value == null) return

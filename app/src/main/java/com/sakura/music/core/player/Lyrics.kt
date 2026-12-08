@@ -273,4 +273,69 @@ object LrcParser {
         }
         return best?.trans
     }
+
+    /**
+     * 把解析后的歌词行**序列化回标准 LRC 文本**。
+     *
+     * 用途只有一个：妙播的 `mLrc` 字段要 base64(UTF-8 LRC)，而设备只会按
+     * `[mm:ss.xx]文本` 这个格式自己滚动。它不认逐字歌词，也不认 JSON。
+     *
+     * ## 为什么不直接用上游返回的原始 lrc 字符串
+     *
+     * 因为播放器那边已经解析过一遍了（逐字、翻译都合并进了 [LyricLine]），
+     * 再存一份原始字符串等于维护两份真相——一旦某处做了过滤（比如去掉
+     * 纯音乐占位行），两边就会不一致。
+     *
+     * ## 翻译怎么处理
+     *
+     * 追加成**同一时间戳的第二行**。LRC 允许一行时间戳对应多行文本，设备
+     * 按顺序显示就是「原文 / 翻译」两行，这正是用户期待的样子。
+     * 合并成一行（`原文 / 翻译`）会让长句在电视上被截断。
+     *
+     * @param includeTranslation 关掉时只输出原文，用于设备歌词区太窄的场景。
+     */
+    fun toLrc(
+        lines: List<LyricLine>,
+        includeTranslation: Boolean = true,
+    ): String {
+        if (lines.isEmpty()) return ""
+        val sb = StringBuilder(lines.size * 32)
+        for (line in lines) {
+            val text = line.text.trim()
+            // 纯音乐占位行（`此歌曲为没有填词的纯音乐`）没有时间轴意义，
+            // 留着只会让设备歌词区出现一堆无语义的提示。
+            if (text.isEmpty() && line.trans.isNullOrBlank()) continue
+            val stamp = formatStamp(line.timeMs)
+            if (text.isNotEmpty()) sb.append(stamp).append(text).append('\n')
+            val trans = line.trans?.trim()
+            if (includeTranslation && !trans.isNullOrEmpty()) {
+                sb.append(stamp).append(trans).append('\n')
+            }
+        }
+        return sb.toString()
+    }
+
+    /**
+     * 毫秒 → `[mm:ss.xx]`。
+     *
+     * 分秒都是**两位补零**，毫秒两位（10ms 精度）。LRC 的毫秒位三位
+     * （`[00:12.345]`）也合法，但小米设备实测按两位解析，三位会被截断成
+     * 两位再用——与其让它截，不如我们自己给两位，两边算出来的时间一致。
+     */
+    private fun formatStamp(timeMs: Long): String {
+        val safe = timeMs.coerceAtLeast(0)
+        val totalSeconds = safe / 1000
+        val minutes = totalSeconds / 60
+        val seconds = totalSeconds % 60
+        val hundredths = (safe % 1000) / 10
+        return buildString(12) {
+            append('[')
+            append(minutes.toString().padStart(2, '0'))
+            append(':')
+            append(seconds.toString().padStart(2, '0'))
+            append('.')
+            append(hundredths.toString().padStart(2, '0'))
+            append(']')
+        }
+    }
 }

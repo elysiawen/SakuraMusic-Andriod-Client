@@ -58,7 +58,6 @@ fun AddToPlaylistSheet(
 ) {
     val container = appContainer()
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState()
 
     var playlists by remember { mutableStateOf<List<Playlist>?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -70,12 +69,11 @@ fun AddToPlaylistSheet(
             .getOrDefault(emptyList())
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-        dragHandle = { BottomSheetDefaults.DragHandle() },
-    ) {
+    /*
+     * 走 [AdaptiveSheet]：窄屏从底部弹，宽屏（平板 / 横屏）从右侧滑出。
+     * 横屏手机上底部弹层会吃掉大半个屏幕，侧边面板才合理。
+     */
+    AdaptiveSheet(onDismiss = onDismiss) {
         Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
             Text(
                 text = "加入歌单",

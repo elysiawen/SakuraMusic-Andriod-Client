@@ -56,7 +56,37 @@ data class NowPlayingUiState(
     val radioLabel: String?,
     val isFavorite: Boolean,
     val style: NowPlayingStyle,
+    /**
+     * 正在投放到局域网设备。
+     *
+     * 这时页面上的进度、播放态、以及播放 / 暂停 / 拖动都应该指向**那台设备**，
+     * 而不是本机——本机已经被我们暂停了，照本机显示会让用户以为投送失败了。
+     */
+    val casting: Boolean = false,
+    /** 投放目标的名字，用于封面下沿那行提示；没在投放时为 null。 */
+    val castingText: String? = null,
+    /**
+     * 正在跟随本机的设备（对齐桌面端 `useOutputHub` 的 `followers`）。
+     *
+     * 空列表 = 没有别的设备在跟我。顶栏胶囊要显示这件事——
+     * 用户关掉手机声音时得知道另一台也会跟着停。
+     */
+    val followers: List<OutputTarget> = emptyList(),
+    /**
+     * 正在投送的目标明细（设备 id + 名字），用于下拉逐台断开。
+     *
+     * 和 [castingText] 的区别：后者是给胶囊看的一句话，这个是给列表看的。
+     * 对齐桌面端 `castTargets`。
+     */
+    val castTargets: List<OutputTarget> = emptyList(),
 )
+
+/**
+ * 输出中心里的一个目标：一台投送设备，或一台跟随我的设备。
+ *
+ * 对齐桌面端 `useOutputHub.ts` 里的 `{ id, label }`。
+ */
+data class OutputTarget(val id: String, val label: String)
 
 /**
  * 播放页样式共享的操作。
@@ -82,6 +112,22 @@ data class NowPlayingActions(
     val openAlbum: (Platform, String, String) -> Unit,
     val stopFollow: () -> Unit,
     val stopRadio: () -> Unit,
+    /** 退出局域网投放，把声音接回本机。 */
+    val stopCasting: () -> Unit,
+    /**
+     * 断开**指定的那一台**投送设备（对齐桌面端 `detachCast(id)`）。
+     *
+     * 多台一起投时，用户可能只想断掉其中一台（电视要关了，音箱继续）。
+     * 传 null 表示断开全部——和 [stopCasting] 等价，留着这个重载是为了
+     * 让下拉里的「全部断开」和「断开这台」共用同一条路径。
+     */
+    val detachCasting: (String?) -> Unit = { stopCasting() },
+    /**
+     * 请某台设备停止跟随本机（对齐桌面端 `stopFollower(id)`）。
+     *
+     * 只在 [NowPlayingUiState.followers] 非空时有意义。
+     */
+    val stopFollower: (String) -> Unit = {},
     val setStyle: (NowPlayingStyle) -> Unit,
     val toggleFavorite: () -> Unit,
 )

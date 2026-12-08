@@ -1,5 +1,13 @@
 package com.sakura.music.ui
 
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.ui.platform.LocalConfiguration
 import android.widget.Toast
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContentTransitionScope
@@ -501,6 +509,14 @@ private val BAR_COLLAPSED_HEIGHT = 56.dp
 private val BAR_COLLAPSE_THRESHOLD = 24.dp
 
 /**
+ * 屏幕宽度到这个值就把导航挪到左侧竖排。
+ *
+ * 600dp 是 Material 的 compact / medium 分界线（`WindowWidthSizeClass.Medium`
+ * 的起点），也是平板和手机横屏的典型宽度。比它窄的话竖排导航会把内容挤得太窄。
+ */
+private const val RAIL_MIN_WIDTH_DP = 600
+
+/**
  * 非页签切换（推入 / 返回详情页）时的页面转场参数。
  *
  * 播放器浮层也用这一组：它跳去歌手 / 专辑页、再从那儿回来时，扮的就是转场里「被推走 /
@@ -554,6 +570,21 @@ private fun SakuraNavigation(
     val onMainDestination = currentRoute in Routes.mainDestinations
 
     /*
+     * 整屏页面：底栏（迷你播放条 + 导航）整个不出现。
+     *
+     * 扫码页是**相机取景**，`PreviewView` 铺满全屏。底部再挂一条迷你播放条有两个问题：
+     *
+     * 1. 挡取景——二维码经常被放在屏幕下方（网页端、桌面端都是），
+     *    播放条正好压在那一片上；
+     * 2. 没意义——用户此刻在扫登录码，不可能去点播放 / 暂停，
+     *    真要点也会先退出去。
+     *
+     * 和其它非一级页面的区别：那些页面（详情页、设置）是「有内容可看」的，
+     * 播放条在底部能顺手控制播放；扫码页只有取景框，播放条纯属占地方。
+     */
+    val immersiveRoute = currentRoute in Routes.immersiveDestinations
+
+    /*
      * 底栏「收起」：内容往上翻的时候压掉一截、只留图标，往回滑或换页签再放下来。
      *
      * 听的是嵌套滚动，而不是让一级页面各自上报滚动位置——发现 / 账号各有各的列表，
@@ -563,6 +594,49 @@ private fun SakuraNavigation(
     var barCollapsed by remember { mutableStateOf(false) }
     // 换页签就放下来：新的一页从顶部开始看，没有理由还是收着的。
     LaunchedEffect(currentRoute) { barCollapsed = false }
+
+    /*
+     * 宽屏（平板 / 手机横屏）把导航挪到**左侧竖排**。
+     *
+     * 底栏在宽屏上是浪费：屏幕横向有 900dp 以上，却只用一条 80dp 高的横条
+     * 放两个图标，底部那一片全空着；而内容（发现页的卡片网格、账号页的列表）
+     * 反而因为底部被占住而少了一截可视高度。
+     *
+     * 判据用 `screenWidthDp >= 600`——Material 的 compact / medium 分界线，
+     * 也是 `WindowWidthSizeClass.Medium` 的起点。用 `LocalConfiguration` 而不是
+     * `BoxWithConstraints`：这里只需要一个布尔值，包一层 `BoxWithConstraints`
+     * 会让整个 Scaffold 多一次布局测量。
+     */
+    /*
+     * 宽屏 + **横向**才用左侧竖排导航。
+     *
+     * 只看宽度不够：模拟器窗口（如 MuMu 767×1401）density 偏低时
+     * `screenWidthDp` 会算到 600 以上，竖屏就被误判成宽屏，导航栏跑到左边、
+     * 底栏消失。用户实测到的正是这个（截图里竖屏窗口左边挂着「发现 / 账号」）。
+     *
+     * 竖屏时横向空间本来就紧，再让出一条给导航栏更挤；竖向空间富余，
+     * 底部导航栏才是对的。所以两个条件都要满足：宽度够 **且** 宽大于高。
+     *
+     * 和 `AdaptiveSheet` 判断侧边面板用的是同一套标准——两处必须一致，
+     * 否则会出现「导航在左边、弹层还在底下」这种半吊子状态。
+     */
+    val config = LocalConfiguration.current
+    val useRail = config.screenWidthDp >= RAIL_MIN_WIDTH_DP &&
+        config.screenWidthDp > config.screenHeightDp
+
+    /*
+     * 一级页面之间的切换。底栏和左侧 rail 共用这一份——
+     * 两处各写一遍的话，`popUpTo` / `restoreState` 这种容易写错的参数迟早会漂。
+     */
+    val selectDestination: (String) -> Unit = { route ->
+        if (currentRoute != route) {
+            navController.navigate(route) {
+                popUpTo(Routes.HOME) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
 
     val collapseThresholdPx = with(LocalDensity.current) { BAR_COLLAPSE_THRESHOLD.toPx() }
     val barNestedScroll = remember(collapseThresholdPx) {
@@ -611,7 +685,13 @@ private fun SakuraNavigation(
         modifier = modifier,
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            Column(
+            /*
+             * 整屏页面（扫码）不出底栏，连迷你播放条一起。
+             *
+             * 不放任何东西而不是把内容设成 0 高：`Scaffold` 会据此把
+             * `innerPadding` 的底边也算成 0，取景框因此真的铺满全屏。
+             */
+            if (!immersiveRoute) Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     // 详情页没有导航栏，而迷你播放条也可能因为没在播放而不出现，
@@ -644,50 +724,74 @@ private fun SakuraNavigation(
             ) {
                 MiniPlayerBar(controller = controller, onOpen = onOpenPlayer)
 
-                AnimatedVisibility(
-                    visible = onMainDestination,
-                    // 顶部对齐地长 / 缩：内容的下沿跟着容器一起动，看着才是导航栏整条从下沿
-                    // 滑进滑出，而不是在原地被压扁。容器顶端就是迷你条的下沿，两者同进同退。
-                    enter = expandVertically(
-                        expandFrom = Alignment.Top,
-                        animationSpec = tween(PAGE_SLIDE_MS, easing = FastOutSlowInEasing),
-                    ),
-                    exit = shrinkVertically(
-                        shrinkTowards = Alignment.Top,
-                        animationSpec = tween(PAGE_SLIDE_MS, easing = FastOutSlowInEasing),
-                    ),
-                ) {
-                    SakuraBottomBar(
-                        currentRoute = currentRoute,
-                        collapsed = barCollapsed,
-                        onSelect = { route ->
-                            if (currentRoute != route) {
-                                navController.navigate(route) {
-                                    popUpTo(Routes.HOME) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            }
-                        },
-                    )
+                /*
+                 * 宽屏时导航不在这里——它被挪到了左侧（见下面 content 里的 `Row`）。
+                 * 底部只留迷你播放条，内容因此多出整条导航栏的高度。
+                 */
+                if (!useRail) {
+                    AnimatedVisibility(
+                        visible = onMainDestination,
+                        // 顶部对齐地长 / 缩：内容的下沿跟着容器一起动，看着才是导航栏整条从下沿
+                        // 滑进滑出，而不是在原地被压扁。容器顶端就是迷你条的下沿，两者同进同退。
+                        enter = expandVertically(
+                            expandFrom = Alignment.Top,
+                            animationSpec = tween(PAGE_SLIDE_MS, easing = FastOutSlowInEasing),
+                        ),
+                        exit = shrinkVertically(
+                            shrinkTowards = Alignment.Top,
+                            animationSpec = tween(PAGE_SLIDE_MS, easing = FastOutSlowInEasing),
+                        ),
+                    ) {
+                        SakuraBottomBar(
+                            currentRoute = currentRoute,
+                            collapsed = barCollapsed,
+                            onSelect = { selectDestination(it) },
+                        )
+                    }
                 }
             }
         },
     ) { padding ->
-        NavHost(
-            navController = navController,
-            startDestination = Routes.HOME,
-            modifier = Modifier
-                .fillMaxSize()
-                // 内容让开底部栏 + 迷你播放条的位置。
-                .padding(bottom = padding.calculateBottomPadding())
-                .background(MaterialTheme.colorScheme.background)
-                // 底栏的收起 / 放下靠它听方向（见上面的 barNestedScroll）。
-                .nestedScroll(barNestedScroll)
-                // 同上：浮层露着时这一整页都被它盖住，对无障碍一并清掉（详情页把它盖住时不算）。
-                .then(
-                    if (playerVisible) Modifier.clearAndSetSemantics { } else Modifier,
-                ),
+        /*
+         * 宽屏：左侧竖排导航 + 右侧内容。
+         *
+         * `NavigationRail` 是 Material 为这种场景准备的组件，比底栏在宽屏上
+         * 合理得多——不占底部高度，图标和文字竖着排更省横向空间。
+         */
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (useRail) {
+                AnimatedVisibility(
+                    visible = onMainDestination,
+                    enter = expandHorizontally(
+                        expandFrom = Alignment.Start,
+                        animationSpec = tween(PAGE_SLIDE_MS, easing = FastOutSlowInEasing),
+                    ),
+                    exit = shrinkHorizontally(
+                        shrinkTowards = Alignment.Start,
+                        animationSpec = tween(PAGE_SLIDE_MS, easing = FastOutSlowInEasing),
+                    ),
+                ) {
+                    SakuraNavigationRail(
+                        currentRoute = currentRoute,
+                        onSelect = { selectDestination(it) },
+                    )
+                }
+            }
+
+            NavHost(
+                navController = navController,
+                startDestination = Routes.HOME,
+                modifier = Modifier
+                    .fillMaxSize()
+                    // 内容让开底部栏 + 迷你播放条的位置。
+                    .padding(bottom = padding.calculateBottomPadding())
+                    .background(MaterialTheme.colorScheme.background)
+                    // 底栏的收起 / 放下靠它听方向（见上面的 barNestedScroll）。
+                    .nestedScroll(barNestedScroll)
+                    // 同上：浮层露着时这一整页都被它盖住，对无障碍一并清掉（详情页把它盖住时不算）。
+                    .then(
+                        if (playerVisible) Modifier.clearAndSetSemantics { } else Modifier,
+                    ),
             enterTransition = {
                 if (tabDirection() != 0) {
                     slideInHorizontally(
@@ -814,6 +918,54 @@ private fun SakuraNavigation(
             }
 
         }
+        }
+    }
+}
+
+/**
+ * 左侧竖排导航（宽屏用）。
+ *
+ * 和 [SakuraBottomBar] 同一份 `bottomDestinations`，只是换成 Material 的
+ * `NavigationRail`——宽屏下横条底栏会白占一整条屏幕宽度的高度。
+ *
+ * 没有「收起」态：rail 本来就只有图标 + 小字，再压就只剩图标了，
+ * 而宽屏上高度不是稀缺资源，压它没有收益。
+ */
+@Composable
+private fun SakuraNavigationRail(
+    currentRoute: String,
+    onSelect: (String) -> Unit,
+) {
+    NavigationRail(
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        /*
+         * 让开系统栏：竖屏手机横过来时，系统导航栏可能贴在左边或右边，
+         * 不让的话图标会被压在系统手势区下面。
+         */
+        modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars),
+    ) {
+        Spacer(Modifier.height(8.dp))
+        bottomDestinations.forEach { destination ->
+            val selected = currentRoute == destination.route
+            NavigationRailItem(
+                selected = selected,
+                onClick = { onSelect(destination.route) },
+                icon = {
+                    Icon(imageVector = destination.icon, contentDescription = null)
+                },
+                label = {
+                    Text(text = destination.label, style = MaterialTheme.typography.labelSmall)
+                },
+                colors = NavigationRailItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
     }
 }
 

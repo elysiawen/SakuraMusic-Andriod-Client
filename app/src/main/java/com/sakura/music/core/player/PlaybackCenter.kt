@@ -249,6 +249,14 @@ class PlaybackCenter(
     private var precisePositionMs = 0L
     private var precisionJob: Job? = null
     private var quality: Quality = Quality.Default
+
+    /**
+     * 当前音质（只读）。
+     *
+     * 局域网投送要用它拼缓存键：缓存键是 `平台:ID:音质`，音质不一致就
+     * 命中不了本机已经缓存好的那份，投送会白下一遍。
+     */
+    val currentQuality: Quality get() = quality
     private var preferredPlatform: Platform? = null
     private var pollJob: Job? = null
 
@@ -993,6 +1001,50 @@ class PlaybackCenter(
         mainScope.launch { controller?.play() }
     }
 
+    /**
+     * 从指定位置开始播放。
+     *
+     * **专供「收回局域网投放」用**：投放期间本机一直处于暂停态，位置靠
+     * `seekTo` 跟着设备走。收回时要「从当前位置继续」，而直接调
+     * [seekTo] + [play] 有两个坑：
+     *
+     * 1. `play()` 只调 `controller.play()`，**不 prepare**。如果播放器是
+     *    `STATE_IDLE`（投放期间暂停久了、或冷启动恢复的现场从没 prepare 过），
+     *    `play()` 之后状态还是 IDLE，永远不出声——实测进度条停住不动，
+     *    按钮显示「播放」，点一下也没反应。
+     * 2. `seekTo` 和 `play` 是两次独立的 `mainScope.launch`，执行顺序不保证。
+     *    反过来的话会先按旧位置 prepare 再跳，听感上是「响一下又跳」。
+     *
+     * 所以这里合并成一次：在同一次主线程任务里装队列（带起始位置）、
+     * prepare、play，顺序确定。
+     */
+    fun playFrom(positionMs: Long) {
+        val target = positionMs.coerceAtLeast(0L)
+        precisePositionMs = target
+        _state.update { it.copy(positionMs = target) }
+        mainScope.launch {
+            val active = controller ?: return@launch
+            val tracks = _state.value.queue
+            val index = active.currentMediaItemIndex
+            /*
+             * 队列对不上就不动队列，退回普通 seek + play。
+             *
+             * 宁可这次少一次精确 seek，也不能把播放列表换残——`itemsOf`
+             * 会把整条队列重装一遍，索引错了就是「歌变了」。
+             */
+            if (tracks.isEmpty() || tracks.size != active.mediaItemCount || index !in tracks.indices) {
+                seekLocal(active, target)
+                active.play()
+                return@launch
+            }
+            active.setMediaItems(itemsOf(tracks, index, artworkOf(tracks.getOrNull(index))), index, target)
+            active.prepare()
+            active.play()
+            syncQueue()
+        }
+        _seeks.tryEmit(Unit)
+    }
+
     fun pause() {
         mainScope.launch { controller?.pause() }
     }
@@ -1059,9 +1111,21 @@ class PlaybackCenter(
     fun previous() {
         mainScope.launch {
             val active = controller ?: return@launch
-            // 播过 4 秒以上时，「上一首」想表达的是「回到开头」。
-            // 走 seekLocal：还没 prepare 的现场上普通 seekTo 会被丢掉，回不到开头。
-            if (active.currentPosition > 4_000) seekLocal(active, 0L) else active.seekToPreviousMediaItem()
+            /*
+             * **直接切上一首，不再「先回到本曲开头」。**
+             *
+             * 原来这里有一条 `currentPosition > 4_000 → seekLocal(0)` 的
+             * 惯例（很多播放器都这么做：播了一会儿之后，「上一首」想表达的
+             * 是「重听这一首」）。用户明确要求去掉：
+             *
+             *   「不是按上一首，就是会回到歌曲开头嘛，然后把这个改了吧，
+             *    就直接就是上一首。」
+             *
+             * 所以现在无论播到第几秒，点一下就是上一首。要回到本曲开头
+             * 拖进度条即可——那个操作本来就更精确，也不需要一个隐藏的
+             * 时间阈值去猜用户意图。
+             */
+            active.seekToPreviousMediaItem()
         }
     }
 

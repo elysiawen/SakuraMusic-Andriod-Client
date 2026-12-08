@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -22,15 +24,18 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.SettingsBrightness
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -42,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -107,12 +113,15 @@ fun SettingsScreen(navigator: SakuraNavigator) {
     val playMode by container.settings.playMode.collectAsStateWithLifecycle(initialValue = PlayMode.All)
     val mixWithOthers by container.settings.mixWithOthers.collectAsStateWithLifecycle(initialValue = false)
     val wifiOnly by container.settings.wifiOnly.collectAsStateWithLifecycle(initialValue = false)
+    val lanDlna by container.settings.lanDlnaEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val lanMiplay by container.settings.lanMiplayEnabled.collectAsStateWithLifecycle(initialValue = false)
     val preferredPlatform by container.settings.preferredPlatform.collectAsStateWithLifecycle(initialValue = null)
     val neteaseRoute by container.settings.routePreference(Platform.NETEASE)
         .collectAsStateWithLifecycle(initialValue = RoutePreference.Default)
     val qqRoute by container.settings.routePreference(Platform.QQ)
         .collectAsStateWithLifecycle(initialValue = RoutePreference.Default)
     val gatewayUrl by container.settings.gatewayUrl.collectAsStateWithLifecycle()
+    val lanDeviceName by container.settings.lanDeviceName.collectAsStateWithLifecycle(initialValue = "")
     val audioCacheMb by container.settings.audioCacheMb
         .collectAsStateWithLifecycle(initialValue = SettingsStore.DEFAULT_AUDIO_CACHE_MB)
     val coverCacheMb by container.settings.coverCacheMb
@@ -133,6 +142,7 @@ fun SettingsScreen(navigator: SakuraNavigator) {
     /** 平台开关的拦截提示（例如不能把最后一个可搜索的平台关掉）。 */
     var platformNotice by remember { mutableStateOf<String?>(null) }
     var showGateway by remember { mutableStateOf(false) }
+    var showDeviceName by remember { mutableStateOf(false) }
     var pendingClear by remember { mutableStateOf<CacheKind?>(null) }
     var confirmClearAll by remember { mutableStateOf(false) }
 
@@ -189,8 +199,76 @@ fun SettingsScreen(navigator: SakuraNavigator) {
             Spacer(Modifier.height(22.dp))
 
             /*
+             * 局域网投放单独一段。
+             *
+             * 默认全关：这是「把声音交给局域网里另一台设备」的能力，用户没主动打开之前
+             * 不该有任何组播流量发出去（SSDP 的 M-SEARCH、mDNS 的查询、8009 端口扫描）。
+             * 关掉时也不只是隐藏界面——设备列表会清空，网络层面是可验证的「没在发」。
+             */
+            SectionHeader("局域网投放")
+            SakuraCard {
+                Text(
+                    text = "把声音投到同一网络里的电视、音箱。DLNA 的音频由设备" +
+                        "自己去平台 CDN 取，手机只发控制指令，不转发音频。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                /*
+                 * 设备名放在这一段**第一位**。
+                 *
+                 * 用户实测的反馈：这三个设置里设备名是最常改的（换了手机、
+                 * 家里有两台设备重名），排在两个协议开关后面要往下找。
+                 *
+                 * **一处改名，两处生效**——和桌面端对齐（那边只有一个
+                 * `config.deviceName`）：
+                 * - DLNA 的 `friendlyName`、妙播的 `SET_MEDIA_INFO` 来源名；
+                 * - 「一起听」多设备列表里别人看到的你的名字。
+                 *
+                 * 副标题把「显示在哪儿」写清楚，否则用户不知道改了有什么用——
+                 * 这个名字出现在**别的设备**上，不是本机界面里。
+                 */
+                SettingRow(
+                    title = "设备名",
+                    subtitle = lanDeviceName.ifBlank {
+                        "${com.sakura.music.core.lan.LanCasting.defaultDeviceName()}（默认）"
+                    } + " · 投送和一起听都用它",
+                    onClick = { showDeviceName = true },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SwitchRow(
+                    title = "DLNA",
+                    subtitle = "电视、Soundbar、老式音箱。SSDP 组播发现，HTTP SOAP 控制",
+                    checked = lanDlna,
+                    onCheckedChange = { scope.launch { container.settings.setLanDlnaEnabled(it) } },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SwitchRow(
+                    title = "小米妙播",
+                    /*
+                     * 这条副标题必须把代价说清楚。
+                     *
+                     * 妙播和上面两个协议的模型完全不同：上面是「设备去 CDN 拉」，
+                     * 妙播是「手机把整首歌编码成 AAC 推过去」。用户不提前知道的话，
+                     * 投送时那几秒等待、手机发烫、流量消耗都会被当成 bug。
+                     */
+                    subtitle = "小米电视 / 音箱 / 平板。注意：这个协议要把音频编码后从手机推过去，" +
+                        "会占用手机流量和电量，投送开始前有几秒准备时间",
+                    checked = lanMiplay,
+                    onCheckedChange = { scope.launch { container.settings.setLanMiplayEnabled(it) } },
+                )
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            /*
              * 平台放在播放之前：它决定了下面那些播放项有没有意义
              * （只剩一个平台时，「优先音源」与两行连接方式都无从选起）。
+             *
+             * 局域网投放排在平台**之前**：它是「把声音投到另一台设备」，
+             * 和平台内容本身无关，是更高一层的能力。用户实测的反馈也是
+             * 更常来改这一段（尤其设备名）。
              */
             SectionHeader("平台")
             SakuraCard {
@@ -562,6 +640,17 @@ fun SettingsScreen(navigator: SakuraNavigator) {
         GatewayDialog(onDismiss = { showGateway = false })
     }
 
+    if (showDeviceName) {
+        DeviceNameDialog(
+            current = lanDeviceName,
+            onSave = { value ->
+                scope.launch { container.settings.setLanDeviceName(value) }
+                showDeviceName = false
+            },
+            onDismiss = { showDeviceName = false },
+        )
+    }
+
     pendingClear?.let { kind ->
         ConfirmDialog(
             title = "清理${kind.label}缓存",
@@ -870,4 +959,59 @@ private fun ModeBlock(
             )
         }
     }
+}
+
+/**
+ * 改「设备名」——**一处改名，两处生效**。
+ *
+ * 和桌面端的单一 `config.deviceName` 对齐。这个名字会进三处协议字段：
+ * - DLNA：`ConnectionManager` / `AVTransport` 的 `friendlyName`；
+ * - 妙播：`SET_MEDIA_INFO` 里的 `mSourceName`；
+ * - 一起听：`ConnectSync` 上报的设备名（别人在多设备列表里看到的就是它）。
+ *
+ * **留空就是「用默认值」**，不是「设成空字符串」：`SettingsStore` 那边
+ * 空串会直接删掉这个键，读回来又是空，两处都退回机型（`Build.MODEL`）。
+ * 所以 placeholder 写的是当前机型的兜底值，用户不会以为清空之后就没名字了。
+ */
+@Composable
+private fun DeviceNameDialog(
+    current: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember { mutableStateOf(current) }
+    val fallback = com.sakura.music.core.lan.LanCasting.defaultDeviceName()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("设备名") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("名字") },
+                    placeholder = { Text(fallback) },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { onSave(text) }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "投放到电视、音箱时显示的就是这个名字，" +
+                        "「一起听」里别人看到的也是它。留空则用默认的 $fallback。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(text) }) { Text("保存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }

@@ -1,9 +1,15 @@
 package com.sakura.music
 
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import android.content.Context
 import android.os.Build
+import androidx.media3.common.C
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.ContentMetadata
+import com.sakura.music.core.lan.LanCasting
+import com.sakura.music.core.lan.LanPlayable
 import com.sakura.music.core.player.LyricLine
 import com.sakura.music.core.player.ConnectSync
 import com.sakura.music.core.player.KeyAwareDataSource
@@ -111,6 +117,28 @@ class AppContainer(private val appContext: Context) {
          */
         scope.launch {
             platformPrefs.state.drop(1).collect { playbackCenter.onPlatformPrefsChanged() }
+        }
+
+        /*
+         * 局域网投放的开关跟着设置走。
+         *
+         * 打开时只建总控（不发任何网络流量），扫描要等用户打开面板；关掉时会立刻
+         * 清空设备列表并停掉轮询——「关」在网络层面是可验证的，不只是隐藏界面。
+         */
+        scope.launch {
+            settings.lanDlnaEnabled.collect { lanCasting.setDlnaEnabled(it) }
+        }
+        scope.launch {
+            settings.lanMiplayEnabled.collect { lanCasting.setMiplayEnabled(it) }
+        }
+        /*
+         * 「设备名」跟着设置走。
+         *
+         * 它显示在电视的投送卡片上（妙播的 `mSourceName`）。收集到 `LanCasting`
+         * 的缓存字段里，是因为建 target 的地方在扫描协程中、拿不到 Flow。
+         */
+        scope.launch {
+            settings.lanDeviceName.collect { lanCasting.deviceName = it }
         }
     }
 
@@ -411,8 +439,22 @@ class AppContainer(private val appContext: Context) {
      */
     /* ------------------------------ 多设备 ------------------------------ */
 
-    /** 本机在多设备列表里的身份（deviceId 持久化，重启后还是同一台）。 */
-    val deviceIdentity: DeviceIdentity by lazy { DeviceIdentity(appContext) }
+    /**
+     * 本机在多设备列表里的身份（deviceId 持久化，重启后还是同一台）。
+     *
+     * 名字和局域网投送**共用同一个设置项**（`settings.lanDeviceName`），
+     * 对齐桌面端的单一 `config.deviceName`：
+     * - 桌面端 `manager.ts:326` 用它当妙播的 `sourceName`；
+     * - 桌面端 `devices.ts:1030` 用它当多设备列表里的名字。
+     *
+     * 安卓端原来这里用机型、局域网那边用另一个设置，同一台设备两处两个名字，
+     * 用户改一处另一处不变。
+     *
+     * 传的是**回调**而不是值：用户改名后不用重建容器，下一次上报就是新名字。
+     */
+    val deviceIdentity: DeviceIdentity by lazy {
+        DeviceIdentity(appContext) { lanCasting.deviceName }
+    }
 
     val connectClient: ConnectClient by lazy {
         ConnectClient(
@@ -438,6 +480,32 @@ class AppContainer(private val appContext: Context) {
             roomSeat = { roomSync.seatActive },
             // 设备面板上的「让声音切到这台」：本机是旁观时把席位接过来。
             onTakeSeat = { roomSync.takeSeatHere() },
+            /*
+             * 投放期间上报给别的设备的进度。
+             *
+             * 本机播放器投放时是暂停的，`currentPositionMs()` 冻住不动，
+             * 不接这个的话「我的设备」页面上那台机器的进度数字永远不变。
+             * `aggregate` 是「设备上报 + 墙钟外推」的结果。
+             *
+             * `by lazy` 保证取的时候 `lanCasting` 已经建好了。
+             */
+            castingProgress = { if (lanCasting.activeIds.value.isEmpty()) null else lanCasting.aggregate.value },
+            /*
+             * 投送状态的流，用来**触发**上报（上面那个是「读一次」）。
+             *
+             * 投放时本机播放器是暂停的，`playback.state` 不变化，ConnectSync
+             * 里那条 `playback.state.collect` 永远不会触发——用户点了暂停，
+             * 命令送到设备了，但没有任何东西通知它重报一次，别的设备看到的
+             * 还是「在放」。接上这条流，投放的播放/暂停一变就报。
+             *
+             * 没有设备在投时发 null，这样「投送结束」本身也是一次变化，
+             * 能让对端把状态收回去。
+             */
+            castingProgressFlow = {
+                lanCasting.activeIds.flatMapLatest { ids ->
+                    if (ids.isEmpty()) flowOf(null) else lanCasting.aggregate
+                }
+            },
         )
     }
 
@@ -493,6 +561,94 @@ class AppContainer(private val appContext: Context) {
             },
             // 电台只与「本机占着一起听席位」互斥：旁观设备（同账号另一台在放）照常可用电台。
             roomSeatActive = { roomSync.seatActive },
+        )
+    }
+
+    /* ------------------------------ 局域网投放 ------------------------------ */
+
+    /**
+     * 投送编排：从网关拿地址、把 CDN 直链交给渲染器。
+     *
+     * 用的是**不带会话 Cookie** 的 client：嗅探请求会打到平台 CDN 上，
+     * 把 Sakura 的登录态送给第三方毫无必要。
+     */
+    val lanPlayable: LanPlayable by lazy {
+        LanPlayable(
+            resolve = { platform, id, quality, vip ->
+                api.resolvePlay(platform = platform, id = id, quality = quality, vip = vip)
+            },
+            client = lanHttpClient,
+            baseUrl = { gatewayBaseUrl },
+        )
+    }
+
+    /**
+     * 局域网设备专用的 HTTP client。
+     *
+     * 与 `playbackHttpClient` 分开是因为超时要短得多：局域网往返本该是几十毫秒，
+     * 8 秒已经算设备卡死。共用一份会让「电视休眠了」这种常见情况每次卡十几秒。
+     */
+    val lanHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
+    /**
+     * 局域网投放总控。
+     *
+     * 与 `connectClient`（同账号设备）是两套东西：那边是跑着 Sakura 的客户端，
+     * 这边是局域网里的哑渲染器（电视、音箱、妙播设备），网关根本不知道它们存在。
+     */
+    val lanCasting: LanCasting by lazy {
+        LanCasting(
+            context = appContext,
+            playable = lanPlayable,
+            playbackCenter = playbackCenter,
+            settings = settings,
+            httpClient = lanHttpClient,
+            // 投送取流结果回传封面角标，见 `PlaybackRouteTracker.reportCastRoute`。
+            routeTracker = playbackRoute,
+            /*
+             * 妙播优先从播放器缓存取字节。
+             *
+             * 本机播过的歌整首都在 `SimpleCache` 里，投送时不必再下一遍——
+             * 省十几秒等待和一次流量。缓存没命中时这个工厂会自动回源，
+             * 行为和本机播放完全一致。
+             */
+            cacheReader = playbackDataSourceFactory,
+            /*
+             * 「这首歌整首都在缓存里吗」——妙播投送判「联没联网」的唯一依据。
+             *
+             * 三种状态，就这么简单：
+             * - 整首在本地 → 缓存
+             * - 没有 → CDN（直连）或中转（经网关），由解析结果决定
+             *
+             * 为什么必须在读之前问：`CacheDataSource` 对调用方是透明的，
+             * 整首命中读本地、缺的部分自己回源补齐再交出来，两种情况读到的
+             * 字节流一模一样，事后分不出来。
+             *
+             * 判据用 `getCachedLength(key, 0, MAX)`：从 0 开始连续缓存了多少字节。
+             * 和 `ContentMetadata.KEY_CONTENT_LENGTH` 记的总长比，覆盖满就是整首在。
+             */
+            isFullyCached = { cacheKey ->
+                val cache = cacheManager.audioCacheOrNull()
+                if (cache == null) {
+                    false
+                } else {
+                    runCatching {
+                        val total = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
+                        // 不知道总长就不敢说「整首都在」：宁可标 CDN，不能把新下的标成缓存。
+                        total != C.LENGTH_UNSET.toLong() && total > 0 &&
+                            cache.getCachedLength(cacheKey, 0L, Long.MAX_VALUE) >= total
+                    }.getOrDefault(false)
+                }
+            },
+            castQuality = { playbackCenter.currentQuality },
+            scope = scope,
         )
     }
 }

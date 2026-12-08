@@ -96,3 +96,4 @@ APK 在对应 Actions 运行页的 **Artifacts** 里下载，也会挂在 Releas
 
 **提交时**：把 `nowplaying-web/`（源码）和 `.github/workflows/` 加进 Git 即可，生成的 assets
 不需要 `git add`，也不存在「源码改了、产物忘了重新 build」的漂移。
+

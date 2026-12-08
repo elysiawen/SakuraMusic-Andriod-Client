@@ -62,6 +62,21 @@ class PlaybackRouteTracker(
             size > MAX_TRACKED
     }
 
+    /**
+     * 哪些曲目的结论是**投送**写下的（不是本机播放器写的）。
+     *
+     * 两个来源的语义不同，混在一张表里会互相压制：
+     *
+     * - 本机：`reportNetwork` / `reportCachedRead` 决定「这一遍从哪儿读字节」，
+     *   其中 `Direct` / `Proxy` 有「不许被缓存读覆盖」的规则（防角标闪烁）；
+     * - 投送：`reportCastRoute` 决定「设备那一端从哪儿取到音频」。
+     *
+     * 不加区分的话，投送写下的 `Direct` 会让本机的 `reportCachedRead` 一直
+     * 提前返回——投放期间切歌、本机重新打开数据源时，本机明明在读缓存，
+     * 角标却还是 CDN，而且永远纠正不过来。
+     */
+    private val castKeys = HashSet<String>()
+
     @Volatile
     private var currentKey: String? = null
 
@@ -95,9 +110,24 @@ class PlaybackRouteTracker(
      */
     @Synchronized
     fun onSourceOpened(key: String, position: Long) {
+        /*
+         * 已经确认是网络歌的，别再因为「这个位置刚好在缓存里」改口。
+         *
+         * 拖动进度条回到听过的段落时就会走到这里：那一段确实在缓存里，
+         * 但这首歌整体是联网来的。不改口的话，每拖一次进度条角标就从
+         * 「CDN」跳到「缓存」再跳回来——和 `reportCachedRead` 那个闪烁是
+         * 同一个根因。判据见 `reportCachedRead` 的说明。
+         *
+         * **投送写下的结论不参与这个判断**：那条记录说的是设备那一端，
+         * 和本机数据源这一次打开毫无关系。见 `castKeys` 的说明。
+         */
+        val known = routes[key]
+        val fromCast = key in castKeys
+        if (!fromCast && (known == PlaybackRoute.Direct || known == PlaybackRoute.Proxy)) return
         val hit = runCatching { cachedBytes(key, position, 1) }.getOrDefault(0L) > 0L
         if (!hit) return
         routes[key] = PlaybackRoute.Cached
+        castKeys.remove(key)
         // 预加载下一首时这里也会被调用，那种情况下只记账、不动界面。
         if (key == currentKey) emit(PlaybackRoute.Cached)
     }
@@ -106,6 +136,7 @@ class PlaybackRouteTracker(
     @Synchronized
     fun reportNetwork(key: String, route: PlaybackRoute) {
         routes[key] = route
+        castKeys.remove(key)
         if (key == currentKey) emit(route)
     }
 
@@ -117,7 +148,39 @@ class PlaybackRouteTracker(
      */
     @Synchronized
     fun reportCachedRead(key: String) {
+        /*
+         * **已经确定走网络的歌，不再被缓存读覆盖。**
+         *
+         * 这是「投屏时封面右上角的 CDN 标每走一次进度条就闪一下」的根因。
+         *
+         * ExoPlayer 播一首歌不是「读一次数据源」，而是随着播放不断要新区段。
+         * 每个新区段都按「先问缓存 → 没命中就联网」走一遍，于是回调序列是：
+         *
+         *   缓存命中（前面放过的部分）→ 角标 Cached
+         *   → 缓存未命中、连上 CDN     → 角标 Direct
+         *   → 新数据写进缓存、再读命中  → 角标 Cached
+         *   → ……
+         *
+         * 角标就在「缓存」和「CDN」之间反复横跳。播放时每 400ms 轮询一次
+         * 状态、投屏时每 2 秒拉一次进度，视觉上就是「每走一次进度条闪一下」。
+         *
+         * 语义上也该这样判：**「这首歌从哪儿来」是整首的属性，「这一段在不在
+         * 缓存里」是分段的属性**。一旦确认这首歌要联网，它就是一首网络歌，
+         * 后面读到几段缓存不代表「这首是缓存歌」。
+         *
+         * 反过来（`reportNetwork` 覆盖 `Cached`）仍然允许：一首已经下载完的歌
+         * 不该因为某次预加载碰了网络就改口。那条路径在 `resetForTrack` 里由
+         * `downloadedKeys` 提前判掉，`reportNetwork` 里的 `emit` 也只在
+         * `key == currentKey` 时生效。
+         *
+         * **投送写下的结论不参与这个判断**：那条记录说的是设备那一端，
+         * 本机这一段读到缓存就是读到缓存，不该被它压住。见 `castKeys` 的说明。
+         */
+        val known = routes[key]
+        val fromCast = key in castKeys
+        if (!fromCast && (known == PlaybackRoute.Direct || known == PlaybackRoute.Proxy)) return
         routes[key] = PlaybackRoute.Cached
+        castKeys.remove(key)
         if (key == currentKey) emit(PlaybackRoute.Cached)
     }
 
@@ -136,11 +199,84 @@ class PlaybackRouteTracker(
     }
 
     /**
+     * 局域网投送时，**设备那一端实际从哪儿取到了音频**。
+     *
+     * ## 为什么需要这个入口
+     *
+     * 上面三个上报都来自本机播放器（`SakuraDataSource` / `CacheDataSource`）。
+     * 但投送走的是另一条完全独立的路径：
+     *
+     * - **妙播**：手机自己把整首**下载**到 `cacheDir/miplay` 再编码推流，
+     *   根本不经过 ExoPlayer 的 `CacheDataSource`；
+     * - **DLNA**：把 URL 交给电视，电视自己去取，手机一个字节都不碰。
+     *
+     * 于是投送期间 `PlaybackRouteTracker` 收不到任何上报，角标就**冻在投放开始
+     * 前的那一刻**——实测用户看到的是「投放中一直显示 CDN，退出投放后立刻变缓存」。
+     * 那个 CDN 是投放前本机播放留下的结论，和投放这件事毫无关系。
+     *
+     * ## 判据是实测的，不是猜的
+     *
+     * 妙播的 `download()` 命中缓存时会打日志「音频命中缓存 N KB，跳过下载」，
+     * 实测整首命中（12683 KB = 整首大小）。那种情况下**这一次投送没有联网**，
+     * 角标就该是「缓存」。
+     *
+     * @param key 曲目键（`平台:ID:音质`），必须和播放器用的是同一个，
+     *   否则 `key == currentKey` 判不上，界面不会更新。
+     * @param route 这次投送实际的取流路线。
+     */
+    @Synchronized
+    fun reportCastRoute(key: String, route: PlaybackRoute) {
+        routes[key] = route
+        castKeys.add(key)
+        if (key == currentKey) emit(route)
+    }
+
+    /**
+     * 投送结束时清掉投送写下的结论，让本机播放器重新判。
+     *
+     * ## 为什么必须清
+     *
+     * [reportCachedRead] 和 [onSourceOpened] 看到 `Direct` 会**直接返回**
+     * （防角标在缓存和 CDN 之间闪烁）。所以 `reportCastRoute` 留下的
+     * `Direct` 会一直压着：收回投放后本机明明在读缓存，角标还是 CDN。
+     * 用户实测到的正是「退出投放之后才变成缓存」。
+     *
+     * ## 为什么清全部，而不是只清当前这首
+     *
+     * 投送记录和本机播放记录写在**同一张表**里，而且投送期间可能切过歌
+     * （`startTrackWatch` 会让本机跟着换曲），此时「当前这首」已经不是
+     * 投放开始时那首了。逐首清会漏。
+     *
+     * 全清是安全的：清掉只意味着「下次播到这首歌时重新判一次」，
+     * 而重判的依据是真实的缓存命中情况，不会得出错误结论。
+     *
+     * ## 清完只回 [PlaybackRoute.Unknown]，**不自己猜**
+     *
+     * 早先这里试过「立刻用缓存探测给个结论」，判据是
+     * `cachedBytes(key, 0, Long.MAX_VALUE) > 0`。这是错的：
+     * `getCachedBytes` 返回的是**已缓存的字节数**，不是「整首都在」——
+     * 只缓存了开头十几秒的歌同样大于 0，于是收回投放后角标会显示
+     * 「缓存」，而实际一播就要联网。
+     *
+     * 真正知道「这一遍从哪儿读」的只有数据源本身。[PlaybackRouteTracker]
+     * 的 `onSourceOpened` 会在数据源重新打开的那一刻给出准确结论，
+     * 这里回 Unknown 让它去判——界面上最多空几百毫秒，不会显示错的。
+     */
+    @Synchronized
+    fun forgetCastRoutes() {
+        routes.clear()
+        castKeys.clear()
+        emit(PlaybackRoute.Unknown)
+    }
+
+    /**
      * 缓存读取的回调每读一块就来一次，值没变就别发——
      * 否则同一首歌每次读盘都要把整棵播放页重组一遍。
      */
     private fun emit(route: PlaybackRoute) {
-        if (_route.value != route) _route.tryEmit(route)
+        if (_route.value != route) {
+            _route.tryEmit(route)
+        }
     }
 
     private companion object {

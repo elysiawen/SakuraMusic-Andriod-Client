@@ -53,6 +53,26 @@ class SettingsStore(private val context: Context, private val scope: CoroutineSc
         /** 直连被 CDN 拒过的平台：这些平台之后一律走网关中转（只对「智能」有用）。 */
         val ProxyOnlyPlatforms = stringSetPreferencesKey("proxy_only_platforms")
 
+        /**
+         * 局域网投放的协议开关。
+         *
+         * 每个协议一位，没有独立的总闸——全关就是彻底停用，任一开启就只启那一套。
+         * 关掉时不只是隐藏界面：SSDP 的组播 socket 不会再发、设备列表会清空，
+         * 这样「关」在网络层面是可验证的。
+         */
+        val LanDlnaEnabled = booleanPreferencesKey("lan_dlna_enabled")
+        val LanMiplayEnabled = booleanPreferencesKey("lan_miplay_enabled")
+
+        /**
+         * 投送时显示给设备的名字（桌面端叫「设备名」）。
+         *
+         * 会出现在两处：妙播握手后的 `SET_LOCAL_DEVICE_INFO(0x0058)`，
+         * 以及 `SET_MEDIA_INFO` 的 `mSourceName`——电视的投送卡片上显示的就是它。
+         *
+         * 不设就由 `LanCasting` 退回默认值，不要让投送因为一个名字失败。
+         */
+        val LanDeviceName = stringPreferencesKey("lan_device_name")
+
         /** 每个平台的取流方式（`smart` / `direct` / `proxy`），见 [RoutePreference]。 */
         fun routePreference(platform: Platform) =
             stringPreferencesKey("route_preference_${platform.id}")
@@ -260,6 +280,45 @@ class SettingsStore(private val context: Context, private val scope: CoroutineSc
     suspend fun setMixWithOthers(value: Boolean) = edit { it[Keys.MixWithOthers] = value }
 
     suspend fun setWifiOnly(value: Boolean) = edit { it[Keys.WifiOnly] = value }
+
+    /* ------------------------------ 局域网投放 ------------------------------ */
+
+    /**
+     * DLNA 开关。
+     *
+     * 默认关闭：这是「把声音交给局域网里另一台设备」的能力，用户没主动打开之前
+     * 不该有任何组播流量发出去。
+     */
+    val lanDlnaEnabled: Flow<Boolean> = context.settingsDataStore.data
+        .map { it[Keys.LanDlnaEnabled] ?: false }
+
+    /**
+     * 小米妙播。
+     *
+     * 默认关闭，而且**理由比 DLNA 更强**：妙播不是「设备自己去 CDN 拉」，
+     * 是手机把整首歌编码成 AAC 推过去。开着它意味着扫描时手机就会连 8899
+     * 做 legacy 只读查询，投送时手机要完整下载音频并持续上行。
+     */
+    val lanMiplayEnabled: Flow<Boolean> = context.settingsDataStore.data
+        .map { it[Keys.LanMiplayEnabled] ?: false }
+
+    suspend fun setLanDlnaEnabled(value: Boolean) = edit { it[Keys.LanDlnaEnabled] = value }
+
+    suspend fun setLanMiplayEnabled(value: Boolean) = edit { it[Keys.LanMiplayEnabled] = value }
+
+    /**
+     * 投送时显示给设备的名字。
+     *
+     * 空串 = 用默认值（删掉键，不存一个和默认一样的东西）。
+     */
+    val lanDeviceName: Flow<String> = context.settingsDataStore.data
+        .map { it[Keys.LanDeviceName]?.trim().orEmpty() }
+
+    suspend fun setLanDeviceName(value: String) = edit { prefs ->
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) prefs.remove(Keys.LanDeviceName)
+        else prefs[Keys.LanDeviceName] = trimmed
+    }
 
     suspend fun setPreferredPlatform(value: Platform?) = edit { prefs ->
         if (value == null || !value.isKnown) prefs.remove(Keys.PreferredPlatform)

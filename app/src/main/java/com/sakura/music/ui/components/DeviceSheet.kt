@@ -1,10 +1,14 @@
 package com.sakura.music.ui.components
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -12,9 +16,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Web
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -43,11 +49,22 @@ import kotlinx.coroutines.delay
  *
  * 这一层只负责「看」——谁在线、哪台在放什么。要动它就点进去，控制都在
  * [DeviceControlSheet] 里，免得列表本身挂满按钮、每行都挤成一团。
+ *
+ * `wrapInSheet = false` 时只渲染内容，由 [OutputSheet] 统一套一层
+ * `ModalBottomSheet`——这样两栏切换是同一个窗口里滑过去，不会闪。
  */
 @Composable
 fun DeviceSheet(
     onDismiss: () -> Unit,
     onMessage: (String) -> Unit,
+    /**
+     * 打开「局域网投放」面板（DLNA / 小米妙播）。
+     *
+     * 两块能力并排放在同一处入口：用户想的是「把声音放到别的设备上」，
+     * 不该先分辨对面那台跑没跑 Sakura。
+     */
+    onOpenLan: (() -> Unit)? = null,
+    wrapInSheet: Boolean = true,
 ) {
     val container = appContainer()
     val connected by container.connectClient.connected.collectAsStateWithLifecycle()
@@ -71,8 +88,59 @@ fun DeviceSheet(
         }
     }
 
-    SheetScaffold(title = "在线设备", onDismiss = onDismiss) {
-        Column(modifier = Modifier.padding(bottom = 12.dp)) {
+    SheetScaffold(
+        title = "在线设备",
+        onDismiss = onDismiss,
+        wrapInSheet = wrapInSheet,
+        /*
+         * 被外层套住时（`wrapInSheet = false`）标题和滑块都由外层画，
+         * 这里只出内容——否则「在线设备」会重复两遍。
+         *
+         * 独立使用（`wrapInSheet = true`）时照常画自己的标题和滑块。
+         */
+        showHeader = wrapInSheet,
+        tabs = {
+            /*
+             * 两栏滑块。和桌面端 `DevicesView.vue` 的 `.tabs` 一致：
+             * 账号设备与局域网设备语义不同（前者能跟随、能转队列，后者只能投送），
+             * 并排会让人以为局域网电视也能「跟随」，所以一次只显示一栏。
+             *
+             * 局域网两个协议都没开时整条滑块不出现——否则用户切过去会看到一片空白，
+             * 以为页面坏了。`onOpenLan == null` 就是这个信号。
+             */
+            OutputTabSlider(
+                selected = OutputTab.Account,
+                accountCount = devices.count { it.deviceId != selfId } + 1,
+                lanCount = 0,
+                accountLive = devices.any { it.state?.playing == true },
+                lanLive = false,
+                onSelect = { tab ->
+                    if (tab == OutputTab.Lan) onOpenLan?.invoke()
+                },
+                visible = onOpenLan != null,
+            )
+        },
+    ) {
+        /*
+         * 高度策略分两种，和 `LanSheet` 保持一致：
+         *
+         * - **独立弹层**（`wrapInSheet = true`，底部弹出）：`heightIn(max = 560.dp)`
+         *   压住高度，设备一多也不顶到屏幕顶上去。
+         * - **被侧边面板套住**（`wrapInSheet = false`）：面板高度铺满，这里
+         *   要 `fillMaxSize` 吃掉 `SheetBody` 留出来的整块区域，否则内容被
+         *   压扁、底部设备看不见也滚不到。
+         *
+         * 两种都保留滚动。
+         */
+        val scrollState = rememberScrollState()
+        val listModifier = if (wrapInSheet) {
+            Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(scrollState)
+        } else {
+            Modifier.fillMaxSize().verticalScroll(scrollState)
+        }
+        Column(
+            modifier = listModifier.padding(bottom = 12.dp),
+        ) {
             val hint = when {
                 !connected -> "还没连上。登录后会自动连接，稍等片刻再打开这里。"
                 devices.none { it.deviceId != selfId } ->
@@ -102,6 +170,18 @@ fun DeviceSheet(
                     onClick = { controlTarget = device.deviceId },
                 )
             }
+
+            /*
+             * 局域网投放的入口。
+             *
+             * 与上面那些设备是两套东西：上面是**跑着 Sakura 的客户端**（靠网关同步、
+             * 能跟随、能转移队列），下面这些是局域网里的哑渲染器（电视、音箱、妙播设备），
+             * 网关根本不知道它们存在。并排放在同一处入口是因为用户想的是
+             * 「把声音放到别的设备上」，不该先分辨对面那台跑没跑 Sakura。
+             *
+             * 现在改成**顶部滑块**（和桌面端一致），不再用底部那一行跳转：
+             * 底部入口在设备多的时候会被推到看不见的地方，而滑块一直在标题下面。
+             */
         }
     }
 
