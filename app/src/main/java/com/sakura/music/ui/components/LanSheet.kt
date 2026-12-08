@@ -57,6 +57,7 @@ import com.sakura.music.core.lan.LanPlayback
 import com.sakura.music.core.lan.LanProtocol
 import com.sakura.music.ui.appContainer
 import com.sakura.music.ui.util.formatDuration
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -71,6 +72,9 @@ import kotlinx.coroutines.launch
  * （电视 RCS 服务慢的时候），妙播还要多等一个 ACK。
  */
 private const val VOLUME_HOLD_MS = 1_500L
+
+/** 音量下发的节流窗口。与桌面端 `deviceCard.ts:232` 的 120ms 一致。 */
+private const val VOLUME_THROTTLE_MS = 120L
 
 /**
  * 局域网投放面板：DLNA / 小米妙播 设备列表 + 投放控制。
@@ -403,87 +407,123 @@ private fun LanDeviceRow(
     onRefreshVolume: () -> Unit,
 ) {
     /*
-     * 音量滑杆的本地值：拖动时跟手，松手才真的下发。
+     * 音量滑杆：**照搬桌面端 `createSliderDraft` + `throttleTrailing`**。
      *
-     * 用 `dragging` 而不是拿 `volume` 当 `remember` 的 key：轮询每两秒会把 `volume`
-     * 写回来一次，一旦拿它当 key，用户正在拖的那一下就会被外部值重置——表现是
-     * 「拖到一半自己弹回去」。拖动期间完全忽略外部值，松手之后再跟随。
+     * 桌面端（`utils/sliderDraft.ts`、`stores/lan/deviceCard.ts:182-232`）把这件事
+     * 拆成两个原语，安卓端原来只做了后一半、还做错了时序，所以出现
+     * 「快速拖第二次不生效」。逐条对齐：
      *
-     * `remember(device.id)` 的 key 不能省：`LazyColumn` 会复用行，滑杆的本地
-     * 状态如果不绑定设备 id，滚动后就会**串到另一台设备上**——表现是「拖 A
-     * 的音量，B 的滑杆动了」。设备列表顺序本来就不稳定，这个 bug 很容易踩到。
+     * ### 1. 拖动中就要下发，不能只在松手时发
+     *
+     * 桌面端 `onVolumeInput`（`:316-322`）在**每个** input 事件里都调
+     * `volumeSend.call(value)`——音量要边拖边生效，否则用户拖到一半听不出变化。
+     * 原来安卓端只在 `onValueChangeFinished` 发一次，拖动全程无声。
+     *
+     * ### 2. 尾部节流 120ms，保证最后一次一定落地
+     *
+     * 一次拖动几十个事件，每个都发 SOAP 会把电视打爆。桌面端用
+     * `throttleTrailing(fn, 120)`：边拖边生效，但把频率压到每秒约 8 次，
+     * 并且**尾部保证**——用户松手时的最终值一定会被执行。
+     *
+     * 关键就在这里：`throttleTrailing` 的 `pending` 会**覆盖**成最新值。
+     * 快速拖第二次时，第一次还没发出去的值直接被第二次替换，而不是两条
+     * 命令互相竞争。这正是「第二次不生效」的根因——原来两次 `scope.launch`
+     * 并发飞出去，电视按错误顺序执行。
+     *
+     * ### 3. 草稿只在**真实值变化**时判断是否放开
+     *
+     * 桌面端 `watch(live, ...)`（`:116-120`）只在 `live` 变化时跑。
+     * 我上一版写成 `LaunchedEffect(volume, muted, holding)`，把 `holding`
+     * 也当成了触发源，于是放开草稿的瞬间又触发一次重新判断，状态机自激。
      */
     var dragging by remember(device.id) { mutableStateOf(false) }
-    var sliderValue by remember(device.id) { mutableStateOf(volume?.toFloat() ?: 0f) }
-    /*
-     * **松手之后的「按住」时刻**（毫秒时间戳，0 表示没在按住）。
-     *
-     * 这是「拖完音量条会抖一下再弹回来」的根因修复。
-     *
-     * 原来只在 `onValueChangeFinished` 里把 `dragging` 置 false 就完事，可
-     * 音量下发是**异步**的：`onVolume` 走 `scope.launch` → SOAP / RTP 网络
-     * 往返（DLNA 实测几百毫秒，妙播还要等 ACK）。这段时间里设备的
-     * `GetVolume` 轮询仍然返回**旧值**，于是：
-     *
-     *   松手（滑杆停在 30）→ 轮询报回旧值 20 → 滑杆弹回 20
-     *   → 设备真正生效 30 → 下一轮轮询才跳回 30
-     *
-     * 用户看到的就是「抖一下再回来」。
-     *
-     * 桌面端用 `createSliderDraft(holdMs = 1200)` 解决同一件事：松手后继续
-     * 按草稿值显示，直到设备报回的值**追上**草稿（差值在容差内）或超时。
-     * 这里照做。
-     */
+    var draft by remember(device.id) { mutableStateOf<Float?>(null) }
+    /* 松手后的兜底时刻：设备可能压根没反应，超时就把显示交还给真实值。 */
     var holdUntil by remember(device.id) { mutableStateOf(0L) }
 
     /*
-     * 松手后按住草稿，直到设备回报追上或超时。
+     * 松手后的超时兜底。
      *
-     * 用 `LaunchedEffect` 而不是在组合里读时钟：组合函数会在任意时刻被重组，
-     * 读 `System.currentTimeMillis()` 拿到的值不参与状态追踪，超时那一下
-     * 永远不会自己触发重组——滑杆会一直停在草稿值上，直到别的原因引起重组。
+     * 用 `LaunchedEffect(holdUntil)` 而不是在组合里读时钟：组合函数会在任意
+     * 时刻被重组，读 `System.currentTimeMillis()` 拿到的值不参与状态追踪，
+     * 超时那一下永远不会自己触发重组。
      */
     LaunchedEffect(holdUntil) {
         if (holdUntil > 0L) {
             val remaining = holdUntil - System.currentTimeMillis()
             if (remaining > 0) delay(remaining)
             holdUntil = 0L
+            draft = null
         }
     }
 
-    val holding = dragging || holdUntil > System.currentTimeMillis()
+    /*
+     * 真实值追上草稿就立刻放开，不必干等超时。
+     *
+     * **触发源只有 `volume` 和 `muted`**——和桌面端 `watch(live, ...)` 一致。
+     * 容差 1：音量是 0–100 的整数刻度，和桌面端 `tolerance: 1` 同值。
+     */
+    LaunchedEffect(volume, muted) {
+        val current = draft ?: return@LaunchedEffect
+        val live = if (muted) 0f else volume?.toFloat() ?: return@LaunchedEffect
+        if (kotlin.math.abs(live - current) <= 1f) {
+            holdUntil = 0L
+            draft = null
+        }
+    }
+
+    /* 显示值：有草稿就显示草稿，否则跟真实值。 */
+    val sliderValue = draft ?: (if (muted) 0f else volume?.toFloat() ?: 0f)
 
     /*
-     * 静音时滑杆显示 0。
+     * 尾部节流器：边拖边下发，但最后一次一定落地。
      *
-     * 两个协议对「静音时 `volume` 是多少」的答案不同：
-     *
-     * - **妙播**：静音就是 `SET_VOLUME(0)`（协议没有独立静音命令），
-     *   所以 `volume` 真的是 0，`mute` 是按 `volume == 0` 推断的；
-     * - **DLNA**：`SetMute(1)` 之后 `GetVolume` 仍返回原值（比如 25），
-     *   只有 `CurrentMute` 变成 1。
-     *
-     * 不加 `muted` 判断的话，DLNA 那台静音期间滑杆会停在 25，
-     * 看起来像没静音。所以这里统一按 `mute` 压到 0，不依赖 `volume` 的语义。
+     * 120ms 与桌面端 `deviceCard.ts:232` 一致。`pending` 单槽覆盖，
+     * 所以快速连拖时只有最新值会真正发出，不会出现两条命令竞争。
      */
-    if (!holding) {
-        sliderValue = when {
-            muted -> 0f
-            volume != null -> volume.toFloat()
-            else -> sliderValue
+    var lastSentAt by remember(device.id) { mutableStateOf(0L) }
+    var pendingSend by remember(device.id) { mutableStateOf<Int?>(null) }
+    val sendJob = remember(device.id) { mutableStateOf<Job?>(null) }
+    val scope = rememberCoroutineScope()
+
+    /*
+     * 下发一个音量值（经节流）。
+     *
+     * 距上次发送不足 [VOLUME_THROTTLE_MS] 就挂起，等到窗口末尾再发；
+     * 挂起期间来了新值就**覆盖** `pendingSend`，只发最新的那个。
+     */
+    fun sendThrottled(value: Int) {
+        pendingSend = value
+        val wait = VOLUME_THROTTLE_MS - (System.currentTimeMillis() - lastSentAt)
+        if (wait <= 0) {
+            sendJob.value?.cancel()
+            sendJob.value = null
+            pendingSend?.let {
+                pendingSend = null
+                lastSentAt = System.currentTimeMillis()
+                onVolume(it)
+            }
+            return
         }
-    } else if (!dragging && volume != null) {
-        /*
-         * 按住期间设备回报**追上来了**就立刻放手，不必干等超时。
-         *
-         * 容差 2：音量是 0–100 的整数刻度，差 1 就算跟上了（和桌面端
-         * `createSliderDraft` 的 `tolerance: 1` 同量级，这里放宽一格是因为
-         * 部分电视会把 31 报成 30）。
-         */
-        if (kotlin.math.abs(volume.toFloat() - sliderValue) <= 2f) {
-            holdUntil = 0L
-            sliderValue = volume.toFloat()
+        if (sendJob.value?.isActive != true) {
+            sendJob.value = scope.launch {
+                delay(wait)
+                pendingSend?.let {
+                    pendingSend = null
+                    lastSentAt = System.currentTimeMillis()
+                    onVolume(it)
+                }
+            }
         }
+    }
+
+    /* 松手：把最终值立刻落地，不等节流的下一个窗口（桌面端 `flush()`）。 */
+    fun flushVolume(value: Int) {
+        sendJob.value?.cancel()
+        sendJob.value = null
+        pendingSend = null
+        lastSentAt = System.currentTimeMillis()
+        onVolume(value)
     }
 
     Column(
@@ -603,32 +643,36 @@ private fun LanDeviceRow(
                 Slider(
                     value = sliderValue,
                     onValueChange = {
+                        /*
+                         * 拖动中：只记草稿 + 经节流下发。
+                         *
+                         * 对齐桌面端 `onVolumeInput`（`deviceCard.ts:316-322`）：
+                         * 音量要边拖边生效，否则用户拖到一半听不出变化。
+                         */
                         dragging = true
-                        sliderValue = it
+                        draft = it
+                        sendThrottled(it.toInt().coerceIn(0, 100))
                     },
                     onValueChangeFinished = {
                         dragging = false
                         /*
-                         * 松手后**继续按住草稿值**，见上面 `holdUntil` 的说明。
+                         * 松手：最终值立刻落地，不等节流窗口。
                          *
-                         * 1.5 秒的取值：DLNA 的 `SetVolume` + 下一轮 `GetVolume`
-                         * 在实测里最慢到 800ms（电视 RCS 服务慢），妙播还要等
-                         * ACK。留到 1.5 秒能覆盖；超时之后就算设备还没生效，
-                         * 滑杆跟着真实值走也比一直骗着用户强。
+                         * 对齐桌面端 `onVolumeCommit`（`:323-334`）的
+                         * `volume.release` + `volumeSend.flush`。
+                         *
+                         * 草稿再按住 [VOLUME_HOLD_MS]：DLNA 的 `SetVolume` +
+                         * 下一轮 `GetVolume` 实测最慢 800ms（电视 RCS 服务慢），
+                         * 妙播还要等 ACK。这期间轮询报的还是旧值，放开草稿
+                         * 滑杆会弹回去——用户看到「抖一下再回来」。
+                         *
+                         * 静音状态下拖到非零音量 = 取消静音，交给
+                         * `LanCasting.setVolume` 一次处理完：它看到目标非零
+                         * 就会顺带解除静音。不能在这里再调 `onMute(false)`，
+                         * 两个独立协程谁先跑完不确定，会把刚拖的值冲掉。
                          */
                         holdUntil = System.currentTimeMillis() + VOLUME_HOLD_MS
-                        /*
-                         * 静音状态下拖到非零音量 = 取消静音。
-                         *
-                         * 不能在这里再调一次 `onMute(false)`：两个回调都是
-                         * `scope.launch` 起的**独立协程**，谁先跑完不确定——
-                         * `onMute(false)` 先到时会把音量还原成 `savedVolume`
-                         * （比如 5），把用户刚拖的 30 冲掉。
-                         *
-                         * 所以交给 `LanCasting.setVolume` 一次处理完：
-                         * 它看到目标是非零就会顺带解除静音。
-                         */
-                        onVolume(sliderValue.toInt())
+                        flushVolume(sliderValue.toInt().coerceIn(0, 100))
                     },
                     valueRange = 0f..100f,
                     modifier = Modifier.weight(1f),

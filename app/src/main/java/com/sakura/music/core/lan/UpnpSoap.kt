@@ -89,6 +89,23 @@ class UpnpSoap(
                 Result(true, body, response.code)
             }
         } catch (error: IOException) {
+            /*
+             * 走到这里说明**连响应头都没拿到**：设备接受了请求、执行了动作，
+             * 然后把连接掐掉。
+             *
+             * 家里那台电视就是这样：`GetTransportInfo` 这类查询规规矩矩回 XML，
+             * 而 `Play` / `Stop` / `SetVolume` 一律掐连接，OkHttp 报
+             * `unexpected end of stream on http://192.168.50.218:49152/...`。
+             *
+             * 这里**不猜**命令到底有没有生效——那要设备状态才能判断。
+             * 判定交给调用方：`DlnaTarget` 里对这些「没有返回值」的动作走
+             * `callFireAndForget`，`Play` 另外再用 `startedDespiteSilence()`
+             * 回查一次状态。
+             *
+             * 桌面端不报这个错，是因为 `fetch` 在连接被掐时会先交出 `status`，
+             * 读体失败被单独 catch 掉（`soap.ts:71-90`）。OkHttp 更严格，
+             * 没有响应头就直接抛，所以这一层必须由调用方补上。
+             */
             Result(false, "", 0, error = error.message ?: error.javaClass.simpleName)
         }
     }

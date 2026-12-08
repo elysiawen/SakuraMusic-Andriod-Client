@@ -37,7 +37,6 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.DropdownMenu
@@ -51,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,6 +60,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -173,7 +175,24 @@ fun NowPlayingTopBar(
      * 这也是为什么它单独占一枚胶囊，而不是并进跟随 / 电台那一枚里。
      */
     val castingText = state.castingText
-    val hasStatus = followingName != null || radioLabel != null || castingText != null
+    /*
+     * 「有别的设备在跟着我」。
+     *
+     * 和 [followingName]（我在跟着别人）是两件相反的事，必须各占一句：
+     * - 我在跟随别人 → 声音从对方来，本机是遥控器；
+     * - 别人在跟随我 → 声音从我这里来，但我关掉播放 / 拖进度，对方也会跟着动。
+     *
+     * 后一种状态原来完全没有提示——用户在这台平板上看不到「手机正跟着我」，
+     * 关掉播放时另一台也停了，却不知道为什么。对齐桌面端
+     * `useOutputHub.ts:339` 的 `followers` 分支。
+     */
+    val followersText = when (state.followers.size) {
+        0 -> null
+        1 -> "${state.followers.first().label} 跟随中"
+        else -> "${state.followers.size} 台设备跟随中"
+    }
+    val hasStatus = followingName != null || radioLabel != null ||
+        castingText != null || followersText != null
 
     BoxWithConstraints(
         modifier = modifier
@@ -192,35 +211,47 @@ fun NowPlayingTopBar(
         /** 收起按钮 + 右侧两枚不可省的按钮。 */
         val essentialWidth = ActionWidth * 3
         /*
-         * 右侧按钮的取舍：先假设胶囊只占最小宽度 [StatusChipMin]，
-         * 看剩下的空间够放几枚。这样「一起听」「投屏」不会因为胶囊变长而
-         * 突然消失——它们只跟最小占用有关。
+         * 胶囊实测宽度。
+         *
+         * 先按最小宽度 [StatusChipMin] 估一帧，量到真值后再重算右侧按钮。
+         * 之所以要实测而不是「先假设一个宽度」：胶囊的文案是动态的
+         * （`投送到 客厅音箱 · 跟随 卧室平板 中` 会很长），写死一个预算值
+         * 要么白白浪费空间、要么算错。
+         *
+         * 一帧的差异看不出来——首帧本来就在等数据，胶囊宽度也还没定。
          */
-        val room = maxWidth - essentialWidth - (if (hasStatus) StatusChipMin + StatusChipGap else 0.dp)
+        var chipWidthPx by remember { mutableIntStateOf(0) }
+        val chipWidth = if (chipWidthPx > 0) {
+            with(LocalDensity.current) { chipWidthPx.toDp() }
+        } else {
+            StatusChipMin
+        }
+        /*
+         * 右侧还剩多少空间。
+         *
+         * **胶囊优先**：它先占自己需要的宽度，剩下的才轮到「一起听」
+         * 「播放设备」「效果设置」。放不下的那几枚收进「更多」，不再反过来
+         * 压缩胶囊——用户要的是「胶囊可以顶掉右侧的按钮」。
+         *
+         * 早先是反过来的：先假设胶囊只占 [StatusChipMin]，把右侧按钮全部
+         * 保住，再把胶囊压到剩余宽度。结果胶囊里那句 `跟随 卧室平板 中`
+         * 被截成省略号，而右边三枚图标其实可以收起来。
+         */
+        val room = maxWidth - essentialWidth -
+            (if (hasStatus) chipWidth + StatusChipGap else 0.dp)
         val showTogether = room >= ActionWidth
         val showDevices = room >= ActionWidth * 2
         val showEffect = effectSlot == 1 && room >= ActionWidth * 3
         val hasOverflow = !showTogether || !showDevices || (effectSlot == 1 && !showEffect)
         /*
-         * 胶囊能长到多宽：扣掉收起按钮与**所有真正会画出来的**右侧按钮。
+         * 胶囊能长到多宽：只扣掉收起按钮和两枚不可省的按钮。
          *
-         * 早先这里只扣了「样式 + 更多」两枚（原来的 `minActionReserve`），
-         * 而一起听 / 播放设备其实也画在右边，于是胶囊一路长到把这两枚挤出去，
-         * 最右边的「更多」被推出屏幕——收在它里面的入口全部失联。
-         *
-         * 现在按实际可见枚数算，胶囊吃完剩下的空间就停，右边一枚都不会被顶掉。
-         */
-        val visibleActions = 2 +
-            (if (showEffect) 1 else 0) +
-            (if (showTogether) 1 else 0) +
-            (if (showDevices) 1 else 0)
-        /*
-         * 扣掉：收起按钮、所有可见的右侧按钮、以及胶囊自己右侧那 6dp 间隔。
-         * 少扣这 6dp，胶囊就会把右边顶出屏幕一点点——正是「更多」被切掉的那种。
+         * 不再扣「一起听 / 播放设备 / 效果设置」——它们是可以被顶掉的，
+         * 由上面的 `room` 决定谁留下。这样胶囊拿到的是**可用空间的上限**，
+         * 文案放得下就完整显示。
          */
         val chipMaxWidth = if (hasStatus) {
-            (maxWidth - ActionWidth * (1 + visibleActions) - StatusChipGap)
-                .coerceAtLeast(StatusChipMin)
+            (maxWidth - essentialWidth - StatusChipGap).coerceAtLeast(StatusChipMin)
         } else {
             0.dp
         }
@@ -251,11 +282,15 @@ fun NowPlayingTopBar(
                 enter = fadeIn() + expandHorizontally(),
                 exit = fadeOut() + shrinkHorizontally(),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.onSizeChanged { chipWidthPx = it.width },
+                ) {
                     StatusChip(
                         followingName = followingName,
                         radioLabel = radioLabel,
                         castingText = castingText,
+                        followersText = followersText,
                         desktop = desktop,
                         maxWidth = chipMaxWidth,
                         /*
@@ -270,11 +305,29 @@ fun NowPlayingTopBar(
                         followerTargets = state.followers,
                         onDetachCast = actions.detachCasting,
                         onStopFollower = actions.stopFollower,
+                        /*
+                         * 全部断开：三类状态各按自己的方式退出，对齐桌面端
+                         * `detachAll`。不能只调 `detachCasting(null)`——
+                         * 那只会断开投送，跟随关系还留着。
+                         */
+                        onDetachAll = {
+                            actions.detachCasting(null)
+                            state.followers.forEach { actions.stopFollower(it.id) }
+                            if (followingName != null) actions.stopFollow()
+                        },
                         onDismiss = when {
                             // 投放最先退出：它是「声音在哪」的问题，
                             // 跟随 / 电台是「内容从哪来」的问题，先解决出声那件事。
                             castingText != null -> actions.stopCasting
                             followingName != null -> actions.stopFollow
+                            /*
+                             * 只剩「别人在跟我」时，× 是「请所有跟随者停止」。
+                             * 这时本机既没投放也没跟随，按原来的 else 分支会
+                             * 误停电台——而电台可能根本没开。
+                             */
+                            followersText != null && radioLabel == null -> {
+                                { state.followers.forEach { actions.stopFollower(it.id) } }
+                            }
                             else -> actions.stopRadio
                         },
                     )
@@ -362,6 +415,8 @@ private fun StatusChip(
     radioLabel: String?,
     /** 投放目标的描述；非空时优先显示它。 */
     castingText: String?,
+    /** 「N 台设备跟随中」那句；非空表示有别的设备在跟我。 */
+    followersText: String?,
     desktop: Boolean,
     maxWidth: Dp,
     /** 投送目标明细（下拉逐台断开用）。 */
@@ -372,6 +427,14 @@ private fun StatusChip(
     onDetachCast: (String?) -> Unit,
     /** 请某台设备停止跟随本机。 */
     onStopFollower: (String) -> Unit,
+    /**
+     * 全部断开（对齐桌面端 `detachAll`）：投送、跟随本机、本机跟随，
+     * 三类各按自己的方式退出。
+     *
+     * 和 [onDetachCast]`(null)` 的区别：后者只处理投送，前者连跟随关系
+     * 一起解掉。桌面端点胶囊本体走的就是这个「全断」语义。
+     */
+    onDetachAll: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     /*
@@ -381,30 +444,60 @@ private fun StatusChip(
      * 顺序也一样：投放 → 跟随别人 → 电台。投放排第一是因为它决定
      * 「声音从哪出来」，是用户最先要确认的事。
      *
-     * 文案对齐桌面端：跟随用「{名字} 跟随中」而不是「跟随 {名字}」——
-     * 后者读起来像动词短语，前者是一句状态描述，和「投送到 X」同构。
+     * 「我跟随别人」用「跟随 {名字} 中」：把设备名夹在「跟随」和「中」之间，
+     * 一眼看出这是个**进行中的状态**，而不是「跟随」这个动作本身。
+     *
+     * 和「{名字} 跟随中」（名字在前）的区别是语序：名字在句首时，
+     * 长设备名会把整句读成「某某设备」+「跟随中」两截；夹在中间则始终是
+     * 一句完整的话，和「投送到 X」「N 台设备跟随中」并列时也更顺。
      */
     val text = buildList {
         castingText?.let { add(it) }
-        followingName?.let { add("$it 跟随中") }
+        followingName?.let { add("跟随 $it 中") }
+        followersText?.let { add(it) }
         radioLabel?.let { add(it) }
     }.joinToString(" · ")
-    val icon = when {
-        castingText != null -> Icons.Rounded.Cast
-        followingName != null -> Icons.Rounded.Sync
-        else -> Icons.Rounded.MusicNote
-    }
+    /*
+     * 图标统一用 `Cast`。
+     *
+     * 投放、跟随别人、别人跟随我——这三种状态说的都是同一件事：
+     * **声音现在在哪台设备上**。所以它们该共用一枚图标，让用户一眼认出
+     * 「这枚胶囊讲的是输出路由」，而不是去分辨 `Sync` / `Groups` / `Cast`
+     * 三个形状的差别。
+     *
+     * 原来这里按状态换图标（Sync / Groups / Cast），本意是让状态更具体，
+     * 实际效果是三个都认不出来——尤其 `Sync` 会被读成「正在同步」，
+     * 和「跟随」不是一回事。用户要求「统一用投放的图标」，正是这个意思。
+     *
+     * 状态之间的区别交给文案（`跟随 X 中` / `2 台设备跟随中` / `投送到 X`），
+     * 文字永远比图标准确。
+     */
+    val icon = Icons.Rounded.Cast
     val foreground = if (desktop) {
         Color.White.copy(alpha = 0.9f)
     } else {
         MaterialTheme.colorScheme.onPrimaryContainer
     }
     /*
-     * 可展开的目标数（对齐桌面端 `totalCount`）。
+     * 可展开的目标数（对齐桌面端 `useOutputHub.ts:353-366` 的 `totalCount`）。
      *
      * **不算电台**：电台是「内容从哪来」，不是「声音在哪」，下拉里没有它的行。
+     *
+     * **算「我跟随的设备」**：它在下拉里占一行（可单独停止跟随），桌面端同样计入。
+     * 但要注意这不等于「有一台设备就展开」——见下面的 `expandable`：
+     * 只有一台时一律不展开，胶囊上那句话已经把事说清楚了。
      */
-    val totalCount = castTargets.size + followerTargets.size
+    val totalCount = castTargets.size + followerTargets.size + if (followingName != null) 1 else 0
+    /*
+     * 只有一台设备时不展开下拉。
+     *
+     * 一条目标时下拉里就一行，和胶囊上写的是同一句话，展开纯属多余；
+     * 那一行唯一的操作（断开）点胶囊本身也能做——只有一台时胶囊右侧是 ×，
+     * 一下就是全断。两个以上才需要「先看清是哪几台，再决定断哪台」。
+     *
+     * 这是桌面端 `expandable = totalCount > 1` 的判据，也符合用户的要求：
+     * 「只有一个设备不需要下拉框」。
+     */
     val expandable = totalCount > 1
     var open by remember { mutableStateOf(false) }
     /*
@@ -503,8 +596,10 @@ private fun StatusChip(
          * 输出明细下拉（对齐桌面端 `OutputHub.vue` 的 `output-pop`）。
          *
          * 桌面端分三段：「投送中」「跟随我的设备」「我跟随的设备」。
-         * 安卓端前两段在这里，「我跟随的设备」不重复列——胶囊上已经写了
-         * `X 跟随中`，那一项的操作（停止跟随）在胶囊的 × 上。
+         * 安卓端原来只有前两段——「我跟随的设备」没列出来，理由是「胶囊上
+         * 已经写了「跟随 X 中」。但桌面端把它列出来是有道理的：那一行给的是
+         * **针对这台设备的操作**（停止跟随），和胶囊上「断开全部」不是一回事。
+         * 现在补齐，三段与桌面端一一对应。
          *
          * 每行右侧是 ×，单独断开那一台；最后一行「全部断开」对应桌面端
          * 点胶囊本体的行为（`detachAll`）。
@@ -572,7 +667,7 @@ private fun StatusChip(
                         },
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Rounded.Sync,
+                                imageVector = Icons.Rounded.Cast,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                             )
@@ -587,12 +682,54 @@ private fun StatusChip(
                     )
                 }
             }
+            /*
+             * 「我跟随的设备」：本机正在跟着别人。
+             *
+             * 桌面端 `OutputHub.vue:305-314` 同样单列一段，行尾是「停止跟随」。
+             * 这台设备既是状态也是操作对象，光在胶囊上写一句不够——
+             * 用户想单独停掉它时，得有个能点的地方。
+             */
+            if (followingName != null) {
+                Text(
+                    text = "我跟随的设备",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = followingName,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    onClick = {
+                        open = false
+                        onDismiss()
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Cast,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    trailingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "停止跟随",
+                            modifier = Modifier.size(14.dp),
+                        )
+                    },
+                )
+            }
             HorizontalDivider()
             DropdownMenuItem(
                 text = { Text("全部断开") },
                 onClick = {
                     open = false
-                    onDetachCast(null)
+                    onDetachAll()
                 },
                 leadingIcon = {
                     Icon(

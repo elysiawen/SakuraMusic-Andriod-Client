@@ -314,13 +314,18 @@ fun RouteBadge(route: PlaybackRoute, modifier: Modifier = Modifier) {
     }
 }
 
-/** 网页端样式的小标签：半透明白底 / 浅色纸面，和封面上的那块玻璃同一族。 */
+/**
+ * 网页端样式的小标签：半透明白底 / 浅色纸面，和封面上的那块玻璃同一族。
+ *
+ * [compact] 是给玻璃胶囊用的窄版：内边距和字号都收小，塞得进播放条那行。
+ */
 @Composable
 fun DesktopTag(
     text: String,
     palette: DesktopPalette,
     modifier: Modifier = Modifier,
     accent: Color? = null,
+    compact: Boolean = false,
 ) {
     Surface(
         shape = CircleShape,
@@ -330,17 +335,28 @@ fun DesktopTag(
     ) {
         Text(
             text = text,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-            fontSize = 11.sp,
+            modifier = Modifier.padding(
+                horizontal = if (compact) 6.dp else 9.dp,
+                vertical = if (compact) 2.dp else 4.dp,
+            ),
+            fontSize = if (compact) 9.5.sp else 11.sp,
             color = accent ?: palette.muted,
             maxLines = 1,
         )
     }
 }
 
-/** 网页端样式的来源小标签：半透明白底，和封面上的那块玻璃同一族。 */
+/**
+ * 网页端样式的来源小标签：半透明白底，和封面上的那块玻璃同一族。
+ *
+ * [compact] 同 [DesktopTag]：玻璃胶囊里那行空间紧，用窄版。
+ */
 @Composable
-fun DesktopRouteTag(route: PlaybackRoute, palette: DesktopPalette) {
+fun DesktopRouteTag(
+    route: PlaybackRoute,
+    palette: DesktopPalette,
+    compact: Boolean = false,
+) {
     if (route == PlaybackRoute.Unknown) return
     Surface(
         shape = CircleShape,
@@ -349,9 +365,13 @@ fun DesktopRouteTag(route: PlaybackRoute, palette: DesktopPalette) {
     ) {
         Text(
             text = route.label,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-            fontSize = 11.sp,
+            modifier = Modifier.padding(
+                horizontal = if (compact) 6.dp else 9.dp,
+                vertical = if (compact) 2.dp else 4.dp,
+            ),
+            fontSize = if (compact) 9.5.sp else 11.sp,
             color = palette.muted,
+            maxLines = 1,
         )
     }
 }

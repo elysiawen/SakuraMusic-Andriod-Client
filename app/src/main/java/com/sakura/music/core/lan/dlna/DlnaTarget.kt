@@ -1,5 +1,6 @@
 package com.sakura.music.core.lan.dlna
 
+import android.util.Log
 import com.sakura.music.core.lan.Didl
 import com.sakura.music.core.lan.LanCastResult
 import com.sakura.music.core.lan.LanDevice
@@ -40,6 +41,8 @@ class DlnaTarget(
 ) : LanTarget {
 
     companion object {
+        private const val TAG = "DlnaTarget"
+
         const val AVT = "urn:schemas-upnp-org:service:AVTransport:1"
         const val RCS = "urn:schemas-upnp-org:service:RenderingControl:1"
         const val CM = "urn:schemas-upnp-org:service:ConnectionManager:1"
@@ -208,7 +211,14 @@ class DlnaTarget(
     /** 发一个动作，失败抛 [UpnpException]。 */
     private suspend fun call(service: String, action: String, args: String): String {
         ensureDescribed()
-        val result = soap.call(controlUrl(service), service, action, args)
+        val url = controlUrl(service)
+        Log.d(TAG, "→ $action @ $url")
+        val result = soap.call(url, service, action, args)
+        Log.d(
+            TAG,
+            "← $action ok=${result.ok} status=${result.status} " +
+                "fault=${result.fault?.code} error=${result.error}",
+        )
         if (!result.ok) throw soapError(action, result)
         return result.xml
     }
@@ -331,6 +341,15 @@ class DlnaTarget(
                 "<CurrentURI>${escapeForSoap(source.url)}</CurrentURI>" +
                 "<CurrentURIMetaData>${escapeForSoap(Didl.build(input, source.url, source.mime))}</CurrentURIMetaData>"
             withRetry { call(AVT, "SetAVTransportURI", args) }
+            /*
+             * 媒体已经交给设备了。先把标记立起来，再发 `Play`：
+             *
+             * `play()` 内部也有同样的赋值，但它在网络层失败时会先调
+             * `startedDespiteSilence()`——那一步要读状态，而
+             * [inferPlayback] 判「接口失明但其实在放」正需要这个标记。
+             * 在这里提前立好，兜底路径才判得准。
+             */
+            hasIssuedPlay = true
             play()
 
             if (startSeconds > 1.0) {
@@ -346,6 +365,24 @@ class DlnaTarget(
             }
             LanCastResult(ok = true, route = source.route, mime = source.mime, mimeSupported = mimeSupported)
         } catch (error: Exception) {
+            /*
+             * 兜底：走到这里说明 `Play` 或后续步骤抛了。
+             *
+             * 但 `SetAVTransportURI` 已经成功，设备很可能**已经在放了**——
+             * 只是那条控制连接被它掐了。这时候如果老实报失败，用户看到的就是
+             * 「电视在响，平板说投送失败、进不了状态」。
+             *
+             * 所以最后再问一次设备：真的在放就当成功。`startedDespiteSilence`
+             * 读不到状态时返回 false，不会把真失败伪装成成功。
+             */
+            if (runCatching { startedDespiteSilence() }.getOrDefault(false)) {
+                return LanCastResult(
+                    ok = true,
+                    route = source.route,
+                    mime = source.mime,
+                    mimeSupported = mimeSupported,
+                )
+            }
             LanCastResult(
                 ok = false,
                 route = source.route,
@@ -356,24 +393,304 @@ class DlnaTarget(
         }
     }
 
+    /**
+     * 开始播放。
+     *
+     * ## 为什么 `Play` 失败不能直接判定投送失败
+     *
+     * 有一类电视（实测家里那台）收到 `Play` 之后**会真的开始放**，但
+     * 不按规矩回一个 HTTP 200 空信封——它直接把连接掐掉。OkHttp 于是抛
+     * `unexpected end of stream on http://192.168.50.218:49152/...`。
+     *
+     * 结果是很别扭的一组现象：
+     * - 电视上内容已经在放了（`SetAVTransportURI` 是前一步，成功了）；
+     * - 平板这边因为 `load()` 返回 `ok = false`，**没进投放状态**，
+     *   顶栏没有胶囊、进度条不动、按暂停也没反应；
+     * - 用户还看到一条红色报错。
+     *
+     * 这正是用户报的「已经把内容投上去了，但平板并没有进连接的状态」。
+     *
+     * ## 判据：回头问设备
+     *
+     * `Play` 在网络层失败后，**再去读一次状态**。设备真的动起来了
+     * （`PLAYING` / `TRANSITIONING`，或者已经有媒体在手），就说明那条
+     * 断掉的连接只是它懒得回响应，投送其实是成功的——当作成功处理。
+     *
+     * 只有设备也说不清（读不到状态、状态还是 `STOPPED` 且没有媒体）时
+     * 才把原始错误抛出去。这样既不掩盖真正的失败，也不会因为设备的
+     * 实现瑕疵把成功的投送判成失败。
+     */
     override suspend fun play() {
-        call(AVT, "Play", instanceArg() + "<Speed>1</Speed>")
+        val args = instanceArg() + "<Speed>1</Speed>"
+        try {
+            call(AVT, "Play", args)
+            /*
+             * 命令被设备正常应答了：记下「我发过 Play」。
+             *
+             * [inferPlayback] 靠这个标记区分两种情况：
+             * - 从没投过、设备报 STOPPED → 真的没在放；
+             * - 投过、设备**一直**报 STOPPED → 接口失明，实际在放。
+             */
+            hasIssuedPlay = true
+        } catch (error: UpnpException) {
+            /*
+             * 只有**网络层**失败才值得复核。
+             *
+             * 有 UPnP Fault 或 HTTP 状态码时，设备是在正常应答「我不干」，
+             * 那是真的失败（比如 `701 Transition not available`），
+             * 复核只会把错误吞掉。
+             */
+            if (!error.isNetworkLevel) throw error
+            if (!startedDespiteSilence()) throw error
+            hasIssuedPlay = true
+        }
+    }
+
+    /**
+     * `Play` 没回响应之后，问设备到底动没动。
+     *
+     * 判据取宽：只要它报了媒体在手、或者状态不是 `STOPPED`/`NO_MEDIA_PRESENT`，
+     * 就算起来了。**读状态本身也可能失败**（同一台电视可能连状态查询也不回），
+     * 那种情况返回 false，让原始错误照常抛出去——宁可报错，也不要假装成功。
+     */
+    private suspend fun startedDespiteSilence(): Boolean {
+        val state = runCatching { status() }.getOrNull() ?: return false
+        if (state.hasMedia) return true
+        return when (state.state.uppercase()) {
+            "PLAYING", "TRANSITIONING", "PAUSED_PLAYBACK", "PAUSED_RECORDING" -> true
+            else -> false
+        }
     }
 
     override suspend fun pause() {
-        call(AVT, "Pause", instanceArg())
+        /*
+         * 容忍网络层失败，理由同 [stop]：这台电视对写命令一律不回包。
+         *
+         * 走 [withRetry] 是为了兜住端口变化——这台电视的 `controlURL`
+         * 是非标准路径，休眠/唤醒后会换端口。
+         */
+        try {
+            withRetry { call(AVT, "Pause", instanceArg()) }
+        } catch (error: UpnpException) {
+            if (!error.isNetworkLevel) throw error
+            Log.d(TAG, "Pause 无响应（按已送达处理）：${error.message}")
+        }
     }
 
+    /**
+     * 停止播放。
+     *
+     * ## 为什么必须容忍「没回包」
+     *
+     * 这台电视（Redmi A Pro 55，`192.168.50.218:49152`）对**写命令**
+     * 一律掐连接、不回 HTTP 响应：
+     *
+     * | 动作 | 电视行为 |
+     * |---|---|
+     * | `GetTransportInfo` 等查询 | 规矩回 XML |
+     * | `Play` | 执行了，掐连接 |
+     * | `Stop` | 执行了，掐连接 |
+     * | `SetVolume` | 执行了，掐连接 |
+     *
+     * OkHttp 在连接被掐时抛 `unexpected end of stream`，`UpnpSoap` 把它
+     * 翻成 `Result(ok = false)`，`call()` 再抛 `UpnpException`。
+     *
+     * 于是原来这条路径必然失败：
+     *
+     * ```
+     * 用户点退出 → stop() 抛异常 → release() 的 runCatching 吞掉
+     *            → 电视继续放，平板却已退出投放
+     * ```
+     *
+     * 这正是用户报的「我这边点断开了，电视端那边还在继续放」。
+     *
+     * ## 为什么别的 DLNA 设备没这个问题
+     *
+     * 它们正常回 200 空信封，`call()` 不抛，一切照常。所以这是**这台电视
+     * 独有的毛病**，不能用通用的严格判定。
+     *
+     * ## 判据
+     *
+     * `Stop` 在 SOAP 规范里成功响应本来就是一个空信封，没有返回值。
+     * 「拿到 200」和「连接被掐」在语义上等价——都说明请求发出去了。
+     *
+     * 所以：**只有网络层失败才吞掉**。UPnP Fault（设备明确拒绝，
+     * 比如 `701 Transition not available`）和 HTTP 错误码照常抛，
+     * 那些是设备在正常应答「我不干」，不能当成功。
+     *
+     * ## 端口变化也要兜住
+     *
+     * 这台电视的 `controlURL` 是非标准路径
+     * （`/smartshare/render/_urn:schemas-upnp-org:service:AVTransport_control`），
+     * 休眠/唤醒后端口会变。`withRetry` 会在网络层失败时重取一次描述拿新地址，
+     * 对齐桌面端 `ipc.ts:247` 的 `manager.withRetry(id, r => r.stop())`。
+     */
     override suspend fun stop() {
-        call(AVT, "Stop", instanceArg())
+        try {
+            withRetry { call(AVT, "Stop", instanceArg()) }
+        } catch (error: UpnpException) {
+            /*
+             * 设备明确拒绝（有 Fault 或 HTTP 状态码）：真的没停，抛出去。
+             */
+            if (!error.isNetworkLevel) throw error
+            /*
+             * 网络层失败：命令已经发出去了，设备很可能执行了。
+             * 这台电视就是这样——不回包，但真的停。
+             */
+            Log.d(TAG, "Stop 无响应（设备未回包，按已送达处理）：${error.message}")
+        }
+        /*
+         * 停完就撤掉「投过」标记。
+         *
+         * 必须在 [stillPlaying] 之前撤：那一步读状态时，`inferPlayback`
+         * 会用 `hasIssuedPlay` 判断「接口失明但其实在放」。留着 true 的话
+         * 它会把 STOPPED 校正成 PLAYING，`stillPlaying()` 永远为真，
+         * 于是每次 stop 都白补一条命令——而电视已经停了。
+         */
+        hasIssuedPlay = false
+        if (stillPlaying()) {
+            /*
+             * 第一次没落地：补一次。部分电视对重复 Stop 才会真的停。
+             *
+             * 同样容忍网络层失败——否则补发这一下会把整个 stop() 变成
+             * 抛异常，前面的成功反而被抹掉。
+             */
+            runCatching { withRetry { call(AVT, "Stop", instanceArg()) } }
+        }
     }
 
-    /** `H:MM:SS` 形态。 */
+    /**
+     * 设备是否还在放。
+     *
+     * 这里**故意读原始状态**，不用 `status()` 的校正结果：校正层
+     * 会把「接口失明的 STOPPED」翻成 PLAYING，那是给界面用的；
+     * 判断「Stop 有没有落地」必须看设备自己说了什么。
+     *
+     * 读不到状态时返回 false（不纠缠）。
+     */
+    private suspend fun stillPlaying(): Boolean {
+        val raw = runCatching {
+            val xml = withRetry { call(AVT, "GetTransportInfo", instanceArg()) }
+            UpnpXml.pickTagTrimmed(xml, "CurrentTransportState").orEmpty()
+        }.getOrNull() ?: return false
+        return raw.uppercase() in setOf("PLAYING", "TRANSITIONING", "PAUSED_PLAYBACK")
+    }
+
+    /** `H:MM:SS` 形态。容忍网络层失败，理由同 [stop]。 */
     override suspend fun seek(seconds: Double) {
         val args = instanceArg() +
             "<Unit>REL_TIME</Unit><Target>${escapeForSoap(formatHms(seconds))}</Target>"
-        call(AVT, "Seek", args)
+        try {
+            withRetry { call(AVT, "Seek", args) }
+        } catch (error: UpnpException) {
+            if (!error.isNetworkLevel) throw error
+            Log.d(TAG, "Seek 无响应（按已送达处理）：${error.message}")
+        }
     }
+
+    /**
+     * 上一轮看到的进度（秒），用来判断「声音到底在不在走」。
+     *
+     * `null` 表示还没读过——第一轮不能拿它做任何推断。
+     */
+    private var lastPositionSeconds: Double? = null
+
+    /**
+     * 上一轮校正后的状态，用来做「进度是否推进」的比较。
+     *
+     * 只存进度不够：设备报 STOPPED 且进度恒为 0 时，光看进度永远是 0→0，
+     * 判不出「在播」；而设备报 STOPPED 但进度在涨，就是最有力的在播证据。
+     */
+    private var lastRawState: String? = null
+
+    /**
+     * 把设备上报的原始状态**校正**成真实状态。
+     *
+     * ## 为什么必须有这一步
+     *
+     * 照搬桌面端 `inferPlayback`（`stores/lan/dlna.ts:582-620`）。实测这台
+     * Redmi 电视（`192.168.50.218:49152`）有个固定毛病：
+     *
+     * - 投送成功、电视确实在出声；
+     * - 但 `GetTransportInfo` 一直回 `STOPPED`；
+     * - `GetMediaInfo` 回 `NrTracks=0`、`CurrentURI` 空；
+     * - `GetPositionInfo` 回 `RelTime=00:00:00`、`TrackDuration=00:00:00`。
+     *
+     * 也就是说**它对 DLNA 查询接口完全「失明」**，只认真执行 `SetAVTransportURI`
+     * / `Play` 这类写命令。桌面端早就发现并绕过了（注释原话：
+     * 「实测那台 Redmi 电视起播后会长期停在 TRANSITIONING，但声音已经在放了」）。
+     *
+     * 安卓端原来没有这一层，直接相信设备上报，于是：
+     *
+     * - `state` 永远是 `STOPPED` → 界面不认为在播 → 胶囊状态、进度条全错；
+     * - `hasMedia` 永远是 false → `stillPlaying()` 判 false →
+     *   **退出投放时补发的 `Stop` 逻辑失效**；
+     * - `toggle()` 看 `playing` 判断该发 Play 还是 Pause，永远判成「没在放」。
+     *
+     * ## 判据
+     *
+     * 只有 `TRANSITIONING` / `STOPPED` 需要校正，其它状态设备报得准。
+     * 判据是**进度有没有推进**：
+     *
+     * - 进度涨了 → 音频在正常解码输出，就是在播，改成 `PLAYING`；
+     * - 进度大幅倒退（回到开头附近）→ 是收尾/换曲，不是缓冲，保持原状态
+     *   （桌面端同一个坑：曲末设备也会报 `TRANSITIONING` 并把 `RelTime`
+     *   归零，一校正就会让「播完自动切歌」永远等不到）。
+     */
+    private fun inferPlayback(
+        rawState: String,
+        transportStatus: String,
+        positionSeconds: Double,
+    ): String {
+        val previous = lastPositionSeconds
+        lastPositionSeconds = positionSeconds
+        val previousRaw = lastRawState
+        lastRawState = rawState
+
+        // 设备自己报了传输错误：硬失败，别拿进度推进去覆盖。
+        if (transportStatus == "ERROR_OCCURRED") return rawState
+
+        if (rawState != "TRANSITIONING" && rawState != "STOPPED") return rawState
+
+        // 没有上一轮数据：先按设备说的来。
+        if (previous == null) return rawState
+
+        /*
+         * 进度大幅倒退 = 收尾/换曲，不是缓冲。
+         *
+         * 阈值和桌面端一致：上一轮已经过了 5 秒、这一轮掉回 5 秒以上，
+         * 就是重头开始了。
+         */
+        val rewound = previous > 5 && positionSeconds < previous - 5
+        if (rewound) return rawState
+
+        if (positionSeconds > previous) return "PLAYING"
+
+        /*
+         * 进度没动，但设备**一直**报 STOPPED 而上一轮也是 STOPPED——
+         * 这台电视的常态。此时如果上层刚刚发过 `Play`，真实情况就是
+         * 在放，只是接口失明。
+         *
+         * 判据：`lastRawState` 与当前相同且都是 STOPPED，说明不是
+         * 「刚停下」，而是「从来就没报对过」。这种情况下沿用上层
+         * 已经通过 `startedDespiteSilence` 建立的「在播」判断，
+         * 不在这里硬改成 STOPPED。
+         */
+        if (rawState == "STOPPED" && previousRaw == "STOPPED" && hasIssuedPlay) {
+            return "PLAYING"
+        }
+
+        return rawState
+    }
+
+    /**
+     * 这台设备是否收到过成功的 `Play`（或 `SetAVTransportURI`）。
+     *
+     * 只用于 [inferPlayback] 里那个「接口失明但确实在放」的兜底：
+     * 没投过就绝不能凭空说在播。
+     */
+    @Volatile
+    private var hasIssuedPlay = false
 
     /**
      * 读当前状态。
@@ -416,14 +733,29 @@ class DlnaTarget(
          */
         val parsed = media?.second?.takeIf { it.isNotEmpty() }?.let { Didl.parse(it) }
 
+        val rawState = transport?.first?.ifEmpty { null } ?: "NO_MEDIA_PRESENT"
+        val transportStatus = transport?.second.orEmpty()
+        val positionSeconds = position?.first ?: 0.0
+
+        /*
+         * 状态校正：这台电视对查询接口失明，照搬桌面端 `inferPlayback`。
+         * 不做这一步的话 `state` 永远是 STOPPED，界面、toggle、退出全错。
+         */
+        val state = inferPlayback(rawState, transportStatus, positionSeconds)
+
         return LanPlayback(
-            state = transport?.first?.ifEmpty { null } ?: "NO_MEDIA_PRESENT",
-            transportStatus = transport?.second.orEmpty(),
-            hasMedia = (media?.first ?: 0) > 0,
+            state = state,
+            transportStatus = transportStatus,
+            /*
+             * `NrTracks=0` 但状态已经被校正成在播，说明设备**确实载入了媒体**
+             * 只是不报。`hasMedia` 要跟着校正后的状态走，否则上层
+             * `stillPlaying()` 依旧判 false。
+             */
+            hasMedia = (media?.first ?: 0) > 0 || state == "PLAYING" || state == "PAUSED_PLAYBACK",
             title = parsed?.first.orEmpty(),
             artist = parsed?.second.orEmpty(),
             album = parsed?.third.orEmpty(),
-            positionSeconds = position?.first ?: 0.0,
+            positionSeconds = positionSeconds,
             durationSeconds = position?.second ?: 0.0,
         )
     }
@@ -461,22 +793,50 @@ class DlnaTarget(
         return LanVolume(volume, mute)
     }
 
-    /** 设音量。`0`–`100`，越界会被夹住而不是报错（部分设备越界会直接拒绝）。 */
+    /**
+     * 设音量。`0`–`100`，越界会被夹住而不是报错（部分设备越界会直接拒绝）。
+     *
+     * 容忍网络层失败，理由同 [stop]：这台电视收到 `SetVolume` 会真的调音量，
+     * 但掐掉连接不回包。判成失败会让滑杆弹回原位——用户看到的是
+     * 「音量调不动」。
+     *
+     * 设备明确拒绝（UPnP Fault / HTTP 错误码）照常抛。
+     */
     override suspend fun setVolume(percent: Int) {
         val clamped = percent.coerceIn(0, 100)
         val args = instanceArg() + "<Channel>Master</Channel><DesiredVolume>$clamped</DesiredVolume>"
-        call(RCS, "SetVolume", args)
+        try {
+            withRetry { call(RCS, "SetVolume", args) }
+        } catch (error: UpnpException) {
+            if (!error.isNetworkLevel) throw error
+            Log.d(TAG, "SetVolume 无响应（按已送达处理）：${error.message}")
+        }
     }
 
     override suspend fun setMuted(mute: Boolean) {
         val args = instanceArg() +
             "<Channel>Master</Channel><DesiredMute>${if (mute) 1 else 0}</DesiredMute>"
-        call(RCS, "SetMute", args)
+        try {
+            withRetry { call(RCS, "SetMute", args) }
+        } catch (error: UpnpException) {
+            if (!error.isNetworkLevel) throw error
+            Log.d(TAG, "SetMute 无响应（按已送达处理）：${error.message}")
+        }
     }
 
     /** 退出投放：停掉设备。连接是每请求一次的 HTTP，没有长连接要关。 */
     override suspend fun release() {
         runCatching { stop() }
+        /*
+         * 撤掉「投过」标记，并把校正用的历史清空。
+         *
+         * 不清的话，下次投同一台设备时 `inferPlayback` 会拿上一轮的旧进度
+         * 做比较——上一轮停在 120 秒、这一轮从 0 开始，会被判成
+         * 「大幅倒退」从而不校正，界面又回到「投了但不在放」。
+         */
+        hasIssuedPlay = false
+        lastPositionSeconds = null
+        lastRawState = null
     }
 
     private fun escapeForSoap(value: String): String = value

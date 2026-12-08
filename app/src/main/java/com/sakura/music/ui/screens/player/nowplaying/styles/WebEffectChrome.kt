@@ -20,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -66,8 +67,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sakura.music.core.player.PlaybackRoute
 import com.sakura.music.ui.screens.player.nowplaying.NowPlayingActions
 import com.sakura.music.ui.screens.player.nowplaying.NowPlayingUiState
+import com.sakura.music.ui.screens.player.nowplaying.common.DesktopRouteTag
+import com.sakura.music.ui.screens.player.nowplaying.common.DesktopTag
 import com.sakura.music.ui.screens.player.nowplaying.common.DesktopCover
 import com.sakura.music.ui.screens.player.nowplaying.common.DesktopPalette
 import com.sakura.music.ui.screens.player.nowplaying.common.DesktopSeekBlock
@@ -340,7 +344,18 @@ fun NebbiaChip(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    // 收起态的快捷播放键：展开时淡出并收掉占位，让位给下方传输排。
+                    /*
+                     * 收起态：右侧是快捷播放键。
+                     * 展开态：同一位置换成来源标签（平台 + 路由）。
+                     *
+                     * 两者**共用这一格**，因为胶囊收起时宽度只有
+                     * [ChipCollapsedWidth]，放不下第三样东西；而展开后
+                     * 快捷播放键要让位给下方传输排，正好空出一块。
+                     *
+                     * 标签放这里而不是分隔线下面：那会在进度条上方多占一行
+                     * 高度，胶囊展开后整体变高；而这一格本来就是空的。
+                     * 用户的原话是「能不能放在我画红框的地方」。
+                     */
                     if (quickPlayVisible) {
                         Box(
                             modifier = Modifier
@@ -399,6 +414,33 @@ fun NebbiaChip(
                                     }
                                 }
                                 Spacer(Modifier.width(6.dp))
+                            }
+                        }
+                    } else {
+                        /*
+                         * 展开态的来源标签：平台 + 路由 + 试听。
+                         *
+                         * 和原生样式（经典 / MD3）标题下方那排标签同一个意思，
+                         * 只是搬进了胶囊里——WebView 样式的画布上没有地方放
+                         * 这些信息，用户看不到「这首歌走 CDN 还是缓存」。
+                         *
+                         * 用 `compact` 窄版：这一格高度只有封面那 38dp，
+                         * 常规尺寸会把行撑高。
+                         */
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            state.sourcePlatform?.let { platform ->
+                                DesktopTag(
+                                    text = platform.label,
+                                    palette = palette,
+                                    compact = true,
+                                )
+                            }
+                            DesktopRouteTag(route = state.route, palette = palette, compact = true)
+                            if (state.trial) {
+                                DesktopTag(text = "试听", palette = palette, compact = true)
                             }
                         }
                     }

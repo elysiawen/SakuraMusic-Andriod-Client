@@ -340,6 +340,17 @@ class LanCasting(
     }
 
     private val targets = ConcurrentHashMap<String, LanTarget>()
+
+    /**
+     * 每台设备一把音量锁。
+     *
+     * 用户快速拖两次音量条时，两次 `setVolume` 是并发协程。没有锁的话
+     * 两条 SOAP 会同时飞出去，电视可能按错误顺序执行、`_volumes` 也会
+     * 乱序写回——表现是「第二次拖不生效」。
+     *
+     * 只锁「下发 + 写回」这一小段，不含轮询，不会互相拖死。
+     */
+    private val volumeLocks = ConcurrentHashMap<String, Mutex>()
     private val failures = ConcurrentHashMap<String, Int>()
     private val advanceLock = Mutex()
 
@@ -1309,9 +1320,66 @@ class LanCasting(
      */
     suspend fun release(id: String? = null) {
         val all = _activeIds.value
-        if (all.isEmpty()) return
-        val ids = if (id == null) all else listOf(id).filter { it in all }
-        if (ids.isEmpty()) return
+        if (all.isEmpty()) {
+            Log.w("LanCasting", "退出投放被跳过：activeIds 为空（id=$id）")
+            return
+        }
+        /*
+         * **id 匹配不上时要按地址兜底，否则设备面板的退出会静默失效。**
+         *
+         * ## 两条路的唯一区别就是这个 id
+         *
+         * - 顶栏胶囊 → `release()`，`id = null` → 直接走 `all`，一直正常；
+         * - 设备面板 → `release(device.id)`，要精确匹配 `_activeIds`。
+         *
+         * ## 为什么 id 会变
+         *
+         * `DlnaTarget.describe()` 拉到 description.xml 之后会把
+         * `device.id` 从 **SSDP 的 location**（`http://192.168.50.218:49152/...`）
+         * 改写成 **UDN**（`uuid:62945350-...`）。
+         *
+         * 而 UI 列表里那一行的 id 取决于它是在描述**之前**还是**之后**发布的：
+         * `publish()` 在 `describe()` 成功后就立刻调一次（先到先显示），
+         * 那时 id 已经是 UDN；但 `scanBuffer` / `_devices` 里可能还留着
+         * 描述前那一条（id 是 location）。用户点的是后者。
+         *
+         * 于是 `listOf(location).filter { it in listOf(udn) }` 得到空列表，
+         * 函数在这里**静默 return**——电视继续放，界面却提示「已退出」。
+         * 用户完全看不出发生了什么，这正是「面板里点退出没用」的成因。
+         *
+         * ## 兜底
+         *
+         * 匹配不上就按**设备地址**再找一次：同一台电视的 DLNA 与妙播是两个
+         * 不同 id，但地址相同，所以还要限定协议，避免把妙播那条误停。
+         */
+        var ids = if (id == null) all else listOf(id).filter { it in all }
+        if (ids.isEmpty() && id != null) {
+            /*
+             * 用户传的 id 可能来自「描述前」的设备条目。它身上带着
+             * location / address，用它在 `targets` 里反查真正在投放的那个 id。
+             */
+            val clicked = _devices.value.firstOrNull { it.id == id }
+                ?: scanBuffer[id]
+            if (clicked != null) {
+                val resolved = targets.values.firstOrNull { candidate ->
+                    candidate.device.address == clicked.address &&
+                        candidate.device.protocol == clicked.protocol &&
+                        candidate.device.id in all
+                }
+                if (resolved != null) {
+                    Log.i(
+                        "LanCasting",
+                        "退出投放：id=$id 未命中，按地址 ${clicked.address} " +
+                            "回退到 ${resolved.device.id}",
+                    )
+                    ids = listOf(resolved.device.id)
+                }
+            }
+        }
+        if (ids.isEmpty()) {
+            Log.w("LanCasting", "退出投放被跳过：id=$id 不在 activeIds=$all 里，按地址也没找到")
+            return
+        }
 
         /*
          * **收回之前先把设备上的进度拿回来。**
@@ -1332,7 +1400,23 @@ class LanCasting(
 
         for (deviceId in ids) {
             val target = targets[deviceId]
-            runCatching { target?.release() }
+            /*
+             * 退出投放必须留下痕迹。
+             *
+             * `runCatching` 会把 `stop()` 的失败吞掉，没有日志的话
+             * 「电视还在放」这件事完全查不出来——只能靠反复试。
+             */
+            if (target == null) {
+                Log.w("LanCasting", "退出投放：targets 里没有 $deviceId，无法发送 Stop")
+            } else {
+                val result = runCatching { target.release() }
+                result.onFailure {
+                    Log.w("LanCasting", "退出投放：${target.device.name} 的 Stop 失败：${it.message}")
+                }
+                if (result.isSuccess) {
+                    Log.i("LanCasting", "退出投放：${target.device.name} 的 Stop 已发送")
+                }
+            }
             evidence.forget(deviceId)
             _nowPlaying.update { it - deviceId }
             failures.remove(deviceId)
@@ -1568,22 +1652,42 @@ class LanCasting(
         val wasMuted = _volumes.value[deviceId]?.mute == true
         val needsDlnaUnmute = wasMuted && clamped > 0 && target.device.protocol == LanProtocol.DLNA
 
-        runCatching {
-            if (needsDlnaUnmute) target.setMuted(false)
-            target.setVolume(clamped)
-        }
-            .onSuccess {
-                /*
-                 * 拖到 0 就是静音，不是「音量 0 但没静音」。
-                 *
-                 * 两个协议在这里表现一致：妙播的 `SET_VOLUME(0)` 本身就是静音
-                 * （协议没有独立静音命令）；DLNA 的 `SetVolume(0)` 之后设备也
-                 * 不出声。所以 `mute` 要跟着 `clamped == 0` 走，否则图标还是
-                 * 「喇叭」，用户以为还有声音。
-                 */
-                applyVolume(deviceId, LanVolume(volume = clamped, mute = clamped <= 0))
+        /*
+         * **同一台设备的音量命令必须串行。**
+         *
+         * 用户快速拖两次音量条时，两次 `setVolume` 会各自 `scope.launch` 成
+         * 独立协程，并发对同一台电视发 SOAP。后果是：
+         *
+         * - 两条 `SetVolume` 的到达顺序不保证，电视可能先收 30 再收 19，
+         *   最终停在旧值上——用户看到的就是「第二次拖不生效」；
+         * - `applyVolume` 同样乱序写回 `_volumes`，滑杆跟着跳。
+         *
+         * DLNA 一次往返几百毫秒，这个窗口足够用户拖第二下。妙播还要等 ACK，
+         * 窗口更大。
+         *
+         * 用 `Mutex` 按设备串行：第二次会等第一次真正完成再发，最终落在
+         * 最后一次用户操作的值上。锁只保护「下发 + 写回」这一小段，
+         * 不包含轮询，不会互相拖死。
+         */
+        val lock = volumeLocks.getOrPut(deviceId) { Mutex() }
+        lock.withLock {
+            runCatching {
+                if (needsDlnaUnmute) target.setMuted(false)
+                target.setVolume(clamped)
             }
-            .onFailure { Log.w("LanCasting", "调音量失败（$deviceId）：${it.message}") }
+                .onSuccess {
+                    /*
+                     * 拖到 0 就是静音，不是「音量 0 但没静音」。
+                     *
+                     * 两个协议在这里表现一致：妙播的 `SET_VOLUME(0)` 本身就是静音
+                     * （协议没有独立静音命令）；DLNA 的 `SetVolume(0)` 之后设备也
+                     * 不出声。所以 `mute` 要跟着 `clamped == 0` 走，否则图标还是
+                     * 「喇叭」，用户以为还有声音。
+                     */
+                    applyVolume(deviceId, LanVolume(volume = clamped, mute = clamped <= 0))
+                }
+                .onFailure { Log.w("LanCasting", "调音量失败（$deviceId）：${it.message}") }
+        }
     }
 
     suspend fun setMuted(deviceId: String, mute: Boolean) {

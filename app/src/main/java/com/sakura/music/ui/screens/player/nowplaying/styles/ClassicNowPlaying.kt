@@ -293,12 +293,16 @@ private fun BoxWithConstraintsScope.ClassicNowPlayingPortrait(
     val h = maxHeight
 
     /*
-     * 封面：`min(屏宽的 56%, 屏高的 26%, 300dp)`。
+     * 封面：`min(屏宽的 54%, 屏高的 24%, 280dp)`。
      *
-     * 竖屏宽度是最紧的那条边，56% 让封面两侧留出呼吸空间；再用屏高的 26%
+     * 竖屏宽度是最紧的那条边，54% 让封面两侧留出呼吸空间；再用屏高的 24%
      * 封顶——平板竖屏很高，只按宽度算会顶到顶栏。
+     *
+     * 比原来的 56% / 26% / 300dp 收小一圈：封面和标题占掉的上半部越高，
+     * 歌词区就越靠下，当前行也就越偏离页面中心。收 20dp 换回歌词区的
+     * 垂直余量，封面看起来并没有变小多少。
      */
-    val coverSize = minOf(w * 0.56f, h * 0.26f, 300.dp)
+    val coverSize = minOf(w * 0.54f, h * 0.24f, 280.dp)
 
     /** 内容区水平内边距。顶栏不吃这个值——它要贴边。 */
     val contentPad = w * 0.07f
@@ -328,7 +332,7 @@ private fun BoxWithConstraintsScope.ClassicNowPlayingPortrait(
             skin = NowPlayingSkin.Material,
         )
 
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(14.dp))
 
         Box(
             modifier = Modifier
@@ -343,7 +347,7 @@ private fun BoxWithConstraintsScope.ClassicNowPlayingPortrait(
             )
         }
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(18.dp))
 
         /* 标题与标签：竖屏下居中，跟居中的封面走。 */
         Column(
@@ -435,11 +439,27 @@ private fun BoxWithConstraintsScope.ClassicNowPlayingPortrait(
          * 剩余空间大时歌词封顶 400dp、下方自然留白；剩余空间小时歌词跟着
          * 变小，绝不挤压控制区。
          */
+        /*
+         * 歌词框：**吃满剩余空间**，当前行按锚点落在整页视觉中心附近。
+         *
+         * 早先这里是 `weight(1f)` 的 Box 里放一个 `heightIn(max = 400.dp)`
+         * 的歌词、顶部对齐。两个问题叠在一起：
+         *
+         * 1. 框只有 400dp、又贴顶，而 `anchorFraction` 是按**框自己**的高度
+         *    算的——当前行落在 400dp 框的正中，也就落在页面上部偏下的位置；
+         * 2. 框的高度和页面剩余空间无关，换个屏幕比例就跑偏。
+         *
+         * 现在框吃满剩余高度（不设上限），`anchorFraction` 才有意义：
+         * 它直接对应「当前行在剩余空间里的相对位置」。锚点取 0.44 而不是
+         * 0.5——封面和标题占掉页面上半部，歌词区本身偏下，锚点略上移
+         * 才能让当前行落在整页的视觉中心，而不是歌词区自己的中心。
+         */
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = contentPad),
+            contentAlignment = Alignment.Center,
         ) {
             DesktopLyricStage(
                 lyrics = state.lyrics,
@@ -467,8 +487,23 @@ private fun BoxWithConstraintsScope.ClassicNowPlayingPortrait(
                      * 就是这些还在、但淡到看不见的歌词行。
                      */
                     distanceAlpha = listOf(1f, 0.62f, 0.48f, 0.38f, 0.30f),
-                    /* 锚点居中：竖屏框矮，0.36 会把首行顶进遮罩的渐隐区。 */
-                    anchorFraction = 0.5f,
+                    /*
+                     * 锚点略高于正中。
+                     *
+                     * 歌词区从封面和标题之下才开始（约占页面 42% 起），
+                     * 所以「框内居中」等于「页面偏下」。实测三档：
+                     *
+                     * | anchorFraction | 当前行在页面的位置 |
+                     * |---|---|
+                     * | 0.50 | 68% |
+                     * | 0.44 | 63% |
+                     * | 0.26 | 55% |
+                     *
+                     * 0.50 / 0.44 偏下，0.26 又偏上——用户两次都指出来了。
+                     * 0.36 落在约 59%，是这中间的平衡点：当前行略低于视觉
+                     * 中心，上方留两三行上下文，下方留出后续歌词的空间。
+                     */
+                    anchorFraction = 0.36f,
                     /* 遮罩收窄到最外侧 6%：7% 在矮视口里还不到半行，会切字。 */
                     maskStops = listOf(
                         0.0f to 0.0f,
@@ -478,10 +513,7 @@ private fun BoxWithConstraintsScope.ClassicNowPlayingPortrait(
                     ),
                 ),
                 onSeek = actions.seek,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 400.dp)
-                    .padding(top = 18.dp),
+                modifier = Modifier.fillMaxWidth(),
             )
         }
 

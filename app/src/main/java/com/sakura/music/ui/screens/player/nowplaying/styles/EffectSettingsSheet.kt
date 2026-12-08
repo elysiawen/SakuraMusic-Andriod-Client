@@ -17,23 +17,23 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -56,20 +56,21 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sakura.music.ui.components.AdaptiveSheet
+import com.sakura.music.ui.components.LocalSheetClose
 import com.sakura.music.ui.screens.player.nowplaying.common.DesktopPalette
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/* 与右下角玻璃胶囊同一套色系：中性深灰打底，强调色由播放页调色板提供。 */
-private val SheetBackdrop = Color(0xFF0C0E11)
-private val CardSurface = Color(0xFF191B1F)
-private val CardStroke = Color.White.copy(alpha = 0.07f)
-private val Hairline = Color.White.copy(alpha = 0.06f)
-private val SheetText = Color(0xFFF4F4F6)
-private val SheetDim = Color.White.copy(alpha = 0.58f)
-private val SheetFaint = Color.White.copy(alpha = 0.34f)
+/*
+ * 面板配色跟随 App 主题（浅色 / 深色都自动适配），不再自带一套写死的深色。
+ *
+ * 早先这里是「中性深灰打底 + 白字」，理由是配 WebView 画布。但那套配色只适合
+ * 深色主题：浅色主题下打开设置，会从亮色界面直接跳进一块黑面板。既然面板
+ * 现在走 [AdaptiveSheet]（和应用里其它面板同一个壳），配色也一并统一。
+ */
 private val GroupShape = RoundedCornerShape(20.dp)
 private val ChipShape = RoundedCornerShape(11.dp)
 
@@ -90,8 +91,16 @@ private val LocalSheetAccents = staticCompositionLocalOf {
  * 对应桌面端 `ModePicker` 里那个居中弹窗：分组收进玻璃卡片，控件按元数据
  * [specsFor] 生成，「恢复默认」清空整块 patch。滑块拖动时只推桥做实时预览
  * （不落盘），松手才写偏好；条件不满足的整组带动画收起。
+ *
+ * ## 走 [AdaptiveSheet]，和全应用其它弹层一致
+ *
+ * 早先这里直接用 `ModalBottomSheet`，于是只有它在宽屏（平板 / 横屏）上还是
+ * 从底部顶上来——别的面板都从右侧滑出，就它特立独行。横屏平板高度本来就矮，
+ * 底部弹层一展开吃掉大半屏，上面剩一条缝，设置项还得在缝里滚。
+ *
+ * 现在交给 [AdaptiveSheet]：窄屏照旧从底部弹，宽屏从右侧滑出。配色跟随主题，
+ * 不再自带一套写死的深色。
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun EffectSettingsSheet(
     effectId: String,
@@ -143,19 +152,14 @@ internal fun EffectSettingsSheet(
     CompositionLocalProvider(
         LocalSheetAccents provides SheetAccents(palette.accent, palette.accent2),
     ) {
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            containerColor = SheetBackdrop,
-            contentColor = SheetText,
-            dragHandle = { SheetDragHandle() },
-        ) {
+        AdaptiveSheet(onDismiss = onDismiss) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .fillMaxHeight()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = 32.dp),
+                    .padding(bottom = 24.dp),
             ) {
                 SheetHeader(
                     effectId = effectId,
@@ -198,17 +202,6 @@ internal fun EffectSettingsSheet(
 
 /* ------------------------------ 头部与卡片 ------------------------------ */
 
-@Composable
-private fun SheetDragHandle() {
-    Box(
-        modifier = Modifier
-            .padding(top = 10.dp, bottom = 4.dp)
-            .size(width = 38.dp, height = 4.dp)
-            .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.20f)),
-    )
-}
-
 private fun effectSubtitle(effectId: String): String = when (effectId) {
     "nebbia" -> "雾窗 Nebbia · 窗外、玻璃与雾上写字"
     "lumiere" -> "绘光 Lumiere · 光线、氛围与文字"
@@ -216,6 +209,13 @@ private fun effectSubtitle(effectId: String): String = when (effectId) {
     else -> "调节当前画布"
 }
 
+/**
+ * 标题行：标题 + 副标题 +「恢复默认」，关闭按钮由 `AdaptiveSheet` 提供。
+ *
+ * 侧边面板形态下 `LocalSheetClose` 非空，这里把它画在行末——和 `SheetBody`
+ * 的标题行同一个位置、同一个含义，用户在两类面板之间切换不会找错。
+ * 底部弹层形态下它是 null（滑走或点遮罩即可关闭），不画多余的 ×。
+ */
 @Composable
 private fun SheetHeader(effectId: String, onReset: () -> Unit) {
     val accent = LocalSheetAccents.current.primary
@@ -226,10 +226,8 @@ private fun SheetHeader(effectId: String, onReset: () -> Unit) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = "效果设置",
-                fontSize = 21.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.3.sp,
-                color = SheetText,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
             )
             Spacer(Modifier.height(3.dp))
             // 对应桌面端弹窗头部那行 accent 色 eyebrow。
@@ -243,8 +241,7 @@ private fun SheetHeader(effectId: String, onReset: () -> Unit) {
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color.White.copy(alpha = 0.05f))
-                .border(1.dp, CardStroke, RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .clickable(onClick = onReset)
                 .padding(horizontal = 11.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -260,8 +257,17 @@ private fun SheetHeader(effectId: String, onReset: () -> Unit) {
                 text = "恢复默认",
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium,
-                color = SheetDim,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        LocalSheetClose.current?.let { close ->
+            IconButton(onClick = close) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "关闭",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -273,10 +279,11 @@ private fun GroupCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val accents = LocalSheetAccents.current
+    val scheme = MaterialTheme.colorScheme
     Surface(
         shape = GroupShape,
-        color = CardSurface,
-        border = BorderStroke(1.dp, CardStroke),
+        color = scheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.6f)),
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -292,17 +299,17 @@ private fun GroupCard(
                     text = title,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = SheetText,
+                    color = scheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
-                Text(text = "$count 项", fontSize = 10.sp, color = SheetFaint)
+                Text(text = "$count 项", fontSize = 10.sp, color = scheme.onSurfaceVariant)
             }
             Spacer(Modifier.height(10.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(1.dp)
-                    .background(Hairline),
+                    .background(scheme.outlineVariant.copy(alpha = 0.4f)),
             )
             Spacer(Modifier.height(2.dp))
             content()
@@ -367,7 +374,7 @@ private fun NumberRow(
                 text = spec.label,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
-                color = SheetText,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
             ValueBadge(formatValue(value, spec))
@@ -384,9 +391,9 @@ private fun NumberRow(
             onValueChangeFinished = commit,
             valueRange = spec.min..spec.max,
             colors = SliderDefaults.colors(
-                thumbColor = SheetText,
+                thumbColor = MaterialTheme.colorScheme.onSurface,
                 activeTrackColor = LocalSheetAccents.current.primary,
-                inactiveTrackColor = Color.White.copy(alpha = 0.10f),
+                inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             ),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -412,17 +419,17 @@ private fun FlagRow(
             text = spec.label,
             fontSize = 12.5.sp,
             fontWeight = FontWeight.Medium,
-            color = SheetText,
+            color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
         Switch(
             checked = checked,
             onCheckedChange = { put(spec.key, it, true) },
             colors = SwitchDefaults.colors(
-                checkedThumbColor = SheetText,
+                checkedThumbColor = MaterialTheme.colorScheme.onSurface,
                 checkedTrackColor = LocalSheetAccents.current.primary.copy(alpha = 0.70f),
-                uncheckedThumbColor = SheetDim,
-                uncheckedTrackColor = Color.White.copy(alpha = 0.12f),
+                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             ),
         )
     }
@@ -430,10 +437,10 @@ private fun FlagRow(
 
 @Composable
 private fun settingChipColors() = FilterChipDefaults.filterChipColors(
-    containerColor = Color.White.copy(alpha = 0.05f),
-    labelColor = SheetDim,
+    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
     selectedContainerColor = LocalSheetAccents.current.primary.copy(alpha = 0.16f),
-    selectedLabelColor = SheetText,
+    selectedLabelColor = MaterialTheme.colorScheme.onSurface,
 )
 
 @Composable
@@ -442,7 +449,7 @@ private fun RowLabel(text: String) {
         text = text,
         fontSize = 12.5.sp,
         fontWeight = FontWeight.Medium,
-        color = SheetDim,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
