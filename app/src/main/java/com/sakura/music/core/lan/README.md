@@ -289,6 +289,32 @@ MediaCodec 循环。
 `tStart` 和 `sentCount` 是一对：任何把 `sentCount` 清零的操作（seek、切歌、恢复）都必须
 同步重锚 `tStart`（`pendingReanchor`），否则 `targetMs` 变成「很久以前」，等待被完全跳过。
 
+runway 的**数值**也要跟着起播点的宣告方式走。桌面端在补上「首帧前兜底重发 TIME_OFFSET」
+之后把它从 `14/8/5/2` 降到了 `5/4/3/2`，安卓原来还是旧值：
+
+- runway 是**领先量**，第一帧要等到 `tStart + runway * auUs` 才发出；
+- 所以 runway 越大，首帧发得越晚、设备手里的余量越小（`delay - runway * auUs`）；
+- 800ms 档：14 帧 → 首帧晚 299ms、余量约 500ms；5 帧 → 晚 107ms、余量约 693ms。
+
+解码器启动慢的设备（实测红米电视这类）在 500ms 余量下会欠载，开头几秒一顿一顿。
+现在与桌面端 `session.ts:192` 一致。
+
+### 换曲时 RTP 序号 / TS continuity counter 不能归零
+
+`setSampleRate()` 由 `onFormat` 调用，而 `onFormat` **每首**编码任务开头都会跑一次
+（切歌、seek 重投都算）。原来的写法直接 `State(sampleRate, channelCount)`，于是每切一首：
+
+- `rtpSeq` 从几千跳回 0，SSRC 还是 `0xdeadbeef`（同一个 RTP 会话里序号倒流）；
+- `audioCc` / `patCc` / `pmtCc` 归零，TS 连续性断裂；
+- `auIndex` 归零，PAT/PMT/PCR 提前重发。
+
+接收端 demuxer 会判定「大量丢包 / 顺序错乱」，严格的设备会 flush 音频解码器重新缓冲——
+表现是**切完歌头几秒一顿一顿，等序号爬回去才恢复**；宽松的设备完全不理，所以是
+「有些设备会卡」。桌面端的 `packetizer` 只在 `start()` 里建一次，全程不重建。
+
+修法：`setSampleRate()` 新建 `State` 后把 `rtpSeq` / 三个 `Cc` / `auIndex` 从旧对象搬过去。
+换采样率只是为了 ADTS 头里的索引，和 RTP/TS 的连续性无关。
+
 ### 阻塞调用不能用 `withTimeoutOrNull` 取消
 
 `Socket.accept()`、`InputStream.read()` 都是阻塞的 JDK 调用，协程的取消对它们无效：超时之后
@@ -480,16 +506,44 @@ PCM 喂给配置成 48kHz 的编码器是错的（声音快 8.8%，整首歌变�
 改成只在 `_activeIds` 为空（第一次投放）时采样，而且必须在加入 `_activeIds`
 **之前**采样，否则永远算成 false。
 
-#### 6. `seekToStart` 重复发 TIME_OFFSET
+#### 6. TIME_OFFSET 的发送时机（改过两次，最终对齐桌面端）
 
-`seekToStart` 立刻发一次，`streamLoop` 的首帧重锚分支又发一次。两次间隔
-取决于「重置之后多久才有新帧」（拖进度条要重新 seek + 解码，可能几百毫秒）。
+这段踩过两个反向的坑，现在的写法是「**`seekToStart` 立刻宣告一次，首帧只做兜底**」，
+和桌面端 `session.ts` 的 `seekToStart()` + `refreshTimeOffsetIfStale()` 完全同构。
 
-设备先收到第一次、按它算出「该播了」，但一个字节音频都没到；第二次到时又把
-时间轴往后推。两次承诺不一致，缓冲策略混乱——表现为「拖完进度条声音要么卡
-一下、要么窜一下」。
+**坑一：两处都无条件发，覆盖了恢复播放的平移。**
 
-统一由 `streamLoop` 在首帧到达时发一次。
+`seekToStart` 发一次、`streamLoop` 首帧分支再发一次，两次间隔取决于「重置之后
+多久才有新帧」。设备先收到第一次、按它算出「该播了」，但一个字节音频都没到；
+第二次到时又把时间轴往后推。两次承诺不一致，缓冲策略混乱——表现为「拖完进度条
+声音要么卡一下、要么窜一下」。
+
+更严重的是暂停恢复：`resume()` 按暂停时长平移过 `timeOffsetUs`，首帧分支一进来
+又发 `now + 800ms`，把平移当场覆盖。日志里两行只隔 31ms：
+
+```
+19:37:51.369 恢复播放：TIME_OFFSET 平移 29224ms
+19:37:51.400 首帧到达，重锚节奏基准并补发 TIME_OFFSET
+```
+
+设备收到两个互相矛盾的时间基准只能丢缓冲重新对齐——「暂停后再播放卡几下」。
+
+**坑二：干脆一次都不在 `seekToStart` 里发，只等首帧。**
+
+切歌时本端要清队列、重启编码器，首帧要 100~500ms 才到。这段时间设备手里只剩
+上一首尾部的缓冲，而它还不知道新曲目的起播点，缓冲一空只能干等；等首帧到了才
+重新对表——切歌处先静一下、然后一顿。
+
+**最终写法**：
+
+- `seekToStart()` 立刻 `timeOffsetUs = now + delay` 并发出（宣告早于推流）；
+- `streamLoop` 首帧分支只在三个条件同时成立时才重发：`sentCount == 0`、
+  `!paused`、`timeOffsetUs - now < max(250ms, delay/2)`。前两条保证
+  **恢复播放永远不会重发**（`sentCount` 在恢复时不为 0），第三条让「编码慢了
+  几百毫秒以上」仍有兜底。
+
+余量判据只能看 `timeOffsetUs - now`，**不能**加上 `basePositionUs`：从第 90 秒
+起投时，那会算出 90 秒的余量，编码慢几秒也永远不兜底。
 
 #### 7. 预取无去重，连切时并发下载同一首
 

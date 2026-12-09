@@ -368,23 +368,22 @@ class MiPlaySession(
                 auxSocket = finalSocks.firstOrNull { it !== audioSocket }
             }
 
-            // 7. TIME_OFFSET（起播时钟基准）
+            // 7. 起播时钟基准（由调用方紧接着的 seekToStart 宣告）
             phase = Phase.STREAMING
             val nowUs = nowUs()
             /*
-             * **先不按「现在 + 延迟」发。**
+             * **这里不发 TIME_OFFSET，等 `seekToStart()` 发。**
              *
-             * TIME_OFFSET 承诺的是「PTS=0 落在哪个墙钟时刻」。如果现在发，
-             * 承诺的时刻是 `now + 800ms`；但第一帧音频还要等编码器打开解码器、
-             * 读 moov、初始化 MediaCodec 才产出（实测 115ms，冷启动或大文件
-             * 更久，几秒都可能）。
+             * 握手完成时我们还不知道这一首要投到第几秒（`basePositionUs`）、
+             * 首帧什么时候能编出来。此刻按「现在 + 800ms」宣告，编码慢一点
+             * （打开解码器、读 moov、初始化 MediaCodec，实测 115ms 起，
+             * 大文件几秒都可能）设备就会到点没音频可播；等音频终于到时，
+             * 那些帧相对 TIME_OFFSET 已经「迟到」，设备为了按排程播完会
+             * **加速播放**——就是用户说的「前面很快的加速」。
              *
-             * 编码慢于 800ms 时，设备到点没有音频可播，会一直空等；等音频终于
-             * 到时，那些帧的 PTS 相对 TIME_OFFSET 已经「迟到」，设备为了让它们
-             * 按时播完就会**加速播放**——用户听到的就是「前面很快的加速」。
-             *
-             * 所以真正的 TIME_OFFSET 由 `streamLoop` 在第一帧到达时补发
-             * （见那里的 `sendTimeOffset`）。这里只记下起播时刻供内部推算。
+             * `MiPlayTarget.load()` 在 `start()` 返回后立刻调 `seekToStart()`，
+             * 那里会按真实的起点宣告一次；`streamLoop` 的首帧分支只在编码
+             * 真的慢到把余量吃掉时才兜底重发。
              */
             lastSendUs = nowUs
 
@@ -926,10 +925,40 @@ class MiPlaySession(
         durationMs = ms
     }
 
-    /** 设置实际采样率，决定 AU 墙钟时长和 ADTS 头里的采样率索引。 */
+    /**
+     * 设置实际采样率，决定 AU 墙钟时长和 ADTS 头里的采样率索引。
+     *
+     * ## 换曲时**不能**把 RTP 序号 / TS continuity counter 归零
+     *
+     * 这个函数由 `onFormat` 调用，而 `onFormat` **每首**编码任务开头都会跑一次
+     * （切歌、seek 重投都算）。原来的写法是直接 `State(sampleRate, channelCount)`，
+     * 于是每次切歌：
+     *
+     * - `rtpSeq` 从已经涨到几千的值**跳回 0**，SSRC 却还是 `0xdeadbeef`；
+     * - `audioCc` / `patCc` / `pmtCc` 归零，TS 连续性断裂；
+     * - `auIndex` 归零，PAT/PMT/PCR 提前重发。
+     *
+     * 同一个 RTP 会话里序号倒流，接收端 demuxer 会判定「大量丢包 / 顺序错乱」，
+     * 严格的设备（实测红米电视这类）会 flush 音频解码器重新缓冲——表现就是
+     * **切完歌头几秒一顿一顿，等序号爬回去才恢复**；宽松的设备完全不理，所以
+     * 是「有些设备会卡」。桌面端 `session.ts` 的 `packetizer` 只在 `start()`
+     * 里建一次（`createPacketizerState()`），切歌 / seek 都不重建，序号全程连续。
+     *
+     * 所以这里把计数器从旧对象**搬过去**：换采样率是为了 ADTS 头里的索引，
+     * 和 RTP/TS 的连续性无关，两者不该绑在一起重置。
+     */
     fun setSampleRate(sampleRate: Int, channelCount: Int) {
         auUs = 1_000_000.0 * 1024 / sampleRate
-        packetizer = MiPlayPacketizer.State(sampleRate, channelCount)
+        val old = packetizer
+        val fresh = MiPlayPacketizer.State(sampleRate, channelCount)
+        if (old != null) {
+            fresh.rtpSeq = old.rtpSeq
+            fresh.audioCc.v = old.audioCc.v
+            fresh.patCc.v = old.patCc.v
+            fresh.pmtCc.v = old.pmtCc.v
+            fresh.auIndex = old.auIndex
+        }
+        packetizer = fresh
     }
 
     /**
@@ -1174,40 +1203,50 @@ class MiPlaySession(
                     anchored = true
                     tStart = System.currentTimeMillis()
                     /*
-                     * **首帧到达时只在「起播点已过期」的情况下才重发 TIME_OFFSET。**
+                     * **首帧到达时只在「这一帧真的要迟到了」时才重发 TIME_OFFSET。**
                      *
-                     * ## 为什么不能无条件重发
+                     * 判据三个条件，和桌面端 `session.ts:1416 refreshTimeOffsetIfStale()`
+                     * 逐条对齐：
                      *
-                     * 曾经的写法是这里无条件 `sendTimeOffset(nowUs() + playbackDelayUs)`，
-                     * 结果把 [resume] 里刚做的平移**当场覆盖掉**。实测日志：
+                     * 1. **`sentCount == 0`**——只有 `start()` / `seekToStart()`
+                     *    之后的第一帧才允许改。**恢复播放必须靠这条排除掉**：
+                     *    `resume()` 已经按暂停时长平移过 `timeOffsetUs`，这里再发
+                     *    一次会把它当场覆盖成 `now + 800ms`，设备收到两个互相矛盾
+                     *    的时间基准，只能丢掉缓冲重新对齐——就是用户说的
+                     *    「暂停后再播放卡几下」。
                      *
-                     * ```
-                     * 19:37:51.369 恢复播放：TIME_OFFSET 平移 29224ms     ← 平移
-                     * 19:37:51.400 首帧到达，重锚节奏基准并补发 TIME_OFFSET ← 覆盖
-                     * ```
+                     *    实测日志（旧写法）：
                      *
-                     * 两行只隔 31ms。平移把 `timeOffsetUs` 往后挪了 29 秒（暂停时长），
-                     * 紧接着这里又把它重设成 `now + 800ms`——等于告诉设备「base 从
-                     * 现在开始算」，暂停点信息全丢。设备手上已有的 PTS 和新基准冲突，
-                     * 得先丢掉缓冲重新对齐，这就是「暂停后再播放会卡一段时间」。
+                     *    ```
+                     *    19:37:51.369 恢复播放：TIME_OFFSET 平移 29224ms     ← 平移
+                     *    19:37:51.400 首帧到达，重锚节奏基准并补发 TIME_OFFSET ← 覆盖
+                     *    ```
                      *
-                     * 桌面端 `session.ts` 把两件事分得很清楚：
+                     * 2. **`!paused`**——`pause()` 与「首帧刚被取出来」之间有窗口，
+                     *    那时 `timeOffsetUs` 还停在暂停前的值，按下面的余量算会被
+                     *    判成过期并重锚，等于把用户的暂停点往后推。
+                     *    `resume()` 会做正确的平移，这里不要抢它的活。
                      *
-                     * - `reanchor()` 只调 `tStart`，**不发 TIME_OFFSET**；
-                     * - `refreshTimeOffsetIfStale()` 只在起播点真的过期时才重发
-                     *   （渲染侧要先下载+解码整首歌才推第一帧，那一步可能几十秒）。
+                     * 3. **余量不够**——`timeOffsetUs` 的语义是「PTS=0 落在哪个
+                     *    墙钟时刻」，播了一会儿之后它**必然**在现在之前（每过一秒
+                     *    就更早一秒）。所以 `timeOffsetUs <= now` 这个判据几乎永远
+                     *    为真，等于「每次都重发」。
                      *
-                     * 所以这里只做后者的判断：起播点没过期就什么都不发。
+                     *    真正要问的是另一个问题：**这次宣告已经过去多久了？**
+                     *    健康路径下首帧在宣告后 `runway * auUs`（约 107ms）就写出，
+                     *    此时 `timeOffsetUs - now` 还剩 `delay - 107ms ≈ 693ms`。
+                     *    只有当它被消耗到 `max(250ms, delay/2)` 以下，才说明编码侧
+                     *    真的慢到了需要重新宣告的程度（`seekToStart` 之后要重新
+                     *    打开解码器、seek 到关键帧、初始化编码器）。
                      *
-                     * ## 怎么算「过期」
-                     *
-                     * `timeOffsetUs` 是承诺的「PTS=0 落在这个墙钟时刻」。如果它已经
-                     * 落在过去（`timeOffsetUs <= now`），说明设备本该已经开始播了，
-                     * 而我们的第一帧现在才到——此时才需要把起播点挪到 `now + delay`。
-                     *
-                     * 恢复播放时 `timeOffsetUs` 刚被平移过，仍在未来，不会触发重发。
+                     *    这里**不能**把 `basePositionUs` 加进来：那会让「第 90 秒
+                     *    起投」在编码慢几秒时算出 90 秒的余量，永远不兜底——设备
+                     *    等的就是那一段。桌面端 `session.ts:1439` 也是只看
+                     *    `timeOffsetUs - now`。
                      */
-                    val stale = timeOffsetUs <= 0.0 || timeOffsetUs <= nowUs()
+                    val leadUs = timeOffsetUs - nowUs()
+                    val minLeadUs = maxOf(MIN_TIME_OFFSET_LEAD_US, playbackDelayUs / 2.0)
+                    val stale = sentCount == 0 && !paused && leadUs < minLeadUs
                     if (stale) {
                         /*
                          * 起播时刻取 `now + playbackDelayUs`：留出设备缓冲的时间，
@@ -1218,10 +1257,12 @@ class MiPlaySession(
                         /*
                          * 起播点挪了，`tStart` 跟着挪：从现在开始留 runway 帧。
                          *
-                         * 不减 `sentCount` 的话，恢复播放时（`sentCount` 保持
-                         * 不变，比如 30 秒处是 1400）节奏目标会算到 30 秒之后，
-                         * `waitMs` 恒为 30000 被截成 200ms，推流速度从 46 AU/s
-                         * 掉到 5 AU/s，设备缓冲半分钟被抽干——声音一卡一卡。
+                         * 减掉 `sentCount` 是为了让公式里的绝对下标和节奏基准
+                         * 对齐（`targetMs = tStart + (index + runway) * auUs`
+                         * 推出 `now + runway * auUs`）。这条分支现在只在
+                         * `sentCount == 0` 时才会进来，减法实际是 0，但保留它
+                         * 才能和桌面端 `reanchor()` 的写法一致——两边公式必须
+                         * 完全相同，否则以后加新路径又会跑偏。
                          */
                         tStart = System.currentTimeMillis() - (sentCount * auUs / 1000).toLong()
                         Log.d(
@@ -1231,10 +1272,11 @@ class MiPlaySession(
                         )
                     } else {
                         /*
-                         * 起播点还有效（恢复播放走这条）：不动 TIME_OFFSET，
+                         * 余量还够（绝大多数情况走这条）：不动 TIME_OFFSET，
                          * 只让节奏从「现在」起算。
                          *
-                         * `tStart` 要减 `sentCount`——理由同上，恢复时它不为 0。
+                         * 恢复播放也走这条——`sentCount != 0` 直接排除了重发，
+                         * `resume()` 里按暂停时长做的平移得以保留。
                          */
                         tStart = System.currentTimeMillis() - (sentCount * auUs / 1000).toLong()
                         Log.d(
@@ -1668,25 +1710,26 @@ class MiPlaySession(
          * 为真时 `hotSeek` 一定已经是新值。
          */
         hotSeek = hot
-        pendingReanchor = true
         /*
-         * **不在这里发 TIME_OFFSET。**
+         * **在这里就把新的起播点宣告出去**，和桌面端 `session.ts:2102-2104` 一致。
          *
-         * 原来的写法是这里立刻 `sendTimeOffset(now + delay)`，然后
-         * `streamLoop` 的 `anchored` 分支（首帧到达时）**又发一次**。
-         * 两次间隔取决于「重置之后多久才有新帧」：
+         * ## 为什么必须早发
          *
-         * - 拖动进度条：编码器要重新 seek + 解码，可能几百毫秒到几秒；
-         * - 切歌：`switchToTrack` 清完队列，要等新编码任务产出首帧。
+         * 切歌时本端要清空队列、重启编码器，首帧要 100~500ms 才到（慢设备、
+         * 大文件更久）。这段时间设备手里只剩上一首尾部的缓冲，而它还不知道
+         * 新曲目的起播点——缓冲一空只能干等，等首帧到了才重新对表。用户听到
+         * 的就是「切歌处先静一下、然后一顿」。
          *
-         * 设备先收到第一次 TIME_OFFSET，按它算出「现在该播了」，但一个字节
-         * 音频都没到；等第二次 TIME_OFFSET 到时，它又把时间轴往后推一次。
-         * 两次承诺不一致，设备的缓冲策略就会混乱——表现为「拖完进度条声音
-         * 要么卡一下、要么窜一下」。
+         * 早发之后，`streamLoop` 的首帧分支只负责**兜底**：万一编码慢到把这段
+         * 余量吃掉（`lead < 250ms` 或 `delay/2`），才重新宣告一次。那里的
+         * `sentCount == 0` 保证恢复播放不会走重发路径，`resume()` 的平移不会被覆盖。
          *
-         * 统一由 `streamLoop` 在**首帧真正到达时**发一次就够了：那时
-         * PTS=0 的音频确实准备好了，承诺才是有意义的。
+         * 用 `nowUs()` 而不是 `tStart`：`tStart` 是毫秒级的**节奏**基准，会被首帧
+         * 分支按 `sentCount` 重新校准；这里要的是「PTS=0 落在哪个墙钟时刻」。
          */
+        timeOffsetUs = nowUs().toDouble() + playbackDelayUs
+        sendTimeOffset(timeOffsetUs)
+        pendingReanchor = true
     }
 
     /**
@@ -1886,15 +1929,32 @@ class MiPlaySession(
     private fun nowUs(): Long = System.currentTimeMillis() * 1000
 
     /**
-     * 起播预热帧数。
+     * 起播预热帧数（= 「已送出的帧比播放点领先多少帧」）。
      *
-     * 冷启动要灌满设备的缓冲，否则一开始没数据可播——表现为「连上了，
-     * 过半秒才出声」。给多少取决于起播延迟：延迟越大，设备压的缓冲越多。
+     * ## 为什么从 14/8/5/2 降到 5/4/3/2
+     *
+     * 大 runway 是当年用来**补偿 TIME_OFFSET 已经过期**的：那时 TIME_OFFSET 在
+     * 握手里就发了，编码器打开解码器要几百毫秒到几秒，设备到点时手里没数据，
+     * 只能靠多灌几帧把缓冲重新垫起来。
+     *
+     * 现在由 `seekToStart` / 首帧分支按时宣告起播点（见那边的注释），
+     * runway 只需要覆盖**设备解码器启动**那一下，剩下几百毫秒余量由
+     * `playbackDelayUs` 本身提供，不需要再叠。
+     *
+     * 而且 runway 是**领先量**：`targetMs = tStart + (index + runway) * auUs`
+     * 意味着第一帧要等到 `tStart + runway * auUs` 才发出。runway 越大，
+     * 首帧越晚发、设备手里的余量越少（`delay - runway * auUs`）：
+     *
+     * - 14 帧 → 首帧晚 299ms，余量只剩约 500ms；
+     * - 5 帧 → 首帧晚 107ms，余量约 693ms。
+     *
+     * 解码器启动慢的设备（实测红米电视这类）在 500ms 余量下会欠载，
+     * 开头几秒一顿一顿；693ms 就够。数值与桌面端 `session.ts:192` 一致。
      */
     private fun startupRunwayAus(delayUs: Long): Int = when {
-        delayUs >= 700_000 -> 14
-        delayUs >= 350_000 -> 8
-        delayUs >= 200_000 -> 5
+        delayUs >= 700_000 -> 5
+        delayUs >= 350_000 -> 4
+        delayUs >= 200_000 -> 3
         else -> 2
     }
 
@@ -1994,5 +2054,18 @@ class MiPlaySession(
         private const val LIVENESS_TIMEOUT_MS = 15_000L
 
         private const val REVERSE_ACCEPT_TIMEOUT_MS = 10_000L
+
+        /**
+         * 起播点重锚的最小余量（微秒），对应桌面端 `session.ts:1438`。
+         *
+         * 第一帧写出时，如果「下一帧距离它该播的时刻」还剩这么多，就认为起播点
+         * 仍然有效，**不重发 TIME_OFFSET**。健康路径下第一帧写出时余量约
+         * `playbackDelayUs - runway * auUs`（≈ 500~700ms），远超这个门槛，
+         * 不会误触发；只有编码侧真的慢了几百毫秒以上才会重锚。
+         *
+         * 取 250ms（而不是 0）是为了留出「设备收到 TIME_OFFSET 再排程」的
+         * 处理时间——余量只剩几十毫秒时，命令到达设备就已经过期了，等于没发。
+         */
+        private const val MIN_TIME_OFFSET_LEAD_US = 250_000.0
     }
 }
