@@ -2,6 +2,8 @@ package com.sakura.music.ui.components
 
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -80,8 +82,14 @@ internal val LocalSheetClose = staticCompositionLocalOf<(() -> Unit)?> { null }
  */
 private val openSheetCount = java.util.concurrent.atomic.AtomicInteger(0)
 
-/** 遮罩的不透明度。0.32 偏重，主界面几乎看不清了，降到 0.18。 */
-private const val SCRIM_ALPHA = 0.18f
+/**
+ * 遮罩的不透明度。
+ *
+ * 只由**第一层**面板画（见 [openSheetCount]），且窗口自带的系统 dim 一律关掉，
+ * 所以这个值就是用户看到的暗度。0.18 叠在系统 dim（0.6）之上时整体接近 0.67，
+ * 主界面黑得发闷——系统 dim 关掉之后 0.12 已经足够提示「后面那层不可点」。
+ */
+private const val SCRIM_ALPHA = 0.12f
 
 /**
  * 自适应弹层：**窄屏从底部弹出，宽屏从右侧滑出**。
@@ -96,7 +104,7 @@ private const val SCRIM_ALPHA = 0.18f
  * 宽屏的富余在**横向**，所以侧边面板才对：高度铺满，宽度按需给，主界面
  * 在左边还剩一大片可以看。
  *
- * ## 五个必须做对的细节（都是实测踩出来的）
+ * ## 七个必须做对的细节（都是实测踩出来的）
  *
  * 1. **必须真的从右边滑进来。**
  *    `Dialog` 窗口自带 `windowAnimationStyle`（缩放 + 淡入，从屏幕中心放大）。
@@ -121,6 +129,21 @@ private const val SCRIM_ALPHA = 0.18f
  *    直接 `onDismiss()` 会让 Dialog 当场消失，滑出动画没机会播；所以关闭走
  *    [closeThen]，先播退出再 dismiss，`dismissOnClickOutside` 因此要关掉。
  *    遮罩只在第一层画，见 [openSheetCount]。
+ *
+ * 6. **每层窗口都要关掉系统的 dim。**
+ *    Dialog 窗口默认带 `FLAG_DIM_BEHIND`（主题 `backgroundDimAmount`，实测
+ *    0.6）。它叠在我们自绘的遮罩**下面**，主界面就被压了 0.6 + 0.18 ≈ 两层；
+ *    再开一个二级面板（那时它自己也是一个 Dialog 窗口）又压一层 0.6——
+ *    用户的原话是「感觉这个压的有点太暗了，打开二级菜单的时候还会再压暗一下」。
+ *    所以每一层窗口都 `clearFlags(FLAG_DIM_BEHIND)` + `dimAmount = 0`，
+ *    压暗**只由第一层的自绘遮罩负责**，层数再多亮度也不变。
+ *
+ * 7. **窗口必须铺满整个显示区（含状态栏 / 挖孔安全区）。**
+ *    面板贴着右缘却在上方留一条 ~10dp 灰带，是窗口被「状态栏 / 挖孔安全区」
+ *    顶下来了：自绘遮罩也从那条线往下才开始画，上面露出未压暗的主界面。
+ *    要 `FLAG_LAYOUT_IN_SCREEN`（忽略状态栏这类装饰，铺满整屏）+
+ *    `layoutInDisplayCutoutMode = ALWAYS` + `gravity = TOP|START`，
+ *    光靠 `MATCH_PARENT` + `FLAG_LAYOUT_NO_LIMITS` 不够。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -142,18 +165,6 @@ fun AdaptiveSheet(
     val config = LocalConfiguration.current
     val wide = config.screenWidthDp >= ADAPTIVE_SHEET_WIDE_DP &&
         config.screenWidthDp > config.screenHeightDp
-    if (!wide) {
-        val sheetState = rememberModalBottomSheetState()
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surface,
-            dragHandle = { BottomSheetDefaults.DragHandle() },
-        ) {
-            content()
-        }
-        return
-    }
 
     /*
      * 第一层画遮罩，叠上来的第二层不画——否则主界面被压两层，黑得看不见。
@@ -163,10 +174,36 @@ fun AdaptiveSheet(
      * 永远是默认值，结果每层都画遮罩（用户实测到的正是这个）。
      *
      * 只有从 0 变 1 的那一层负责画，`DisposableEffect` 保证关掉时归还。
+     *
+     * **计数必须放在宽/窄分支之前**：窄屏的 `ModalBottomSheet` 也自带遮罩
+     * （`scrimColor`），两级底部弹层叠起来同样会「打开二级菜单更暗一下」。
      */
     val isFirstLayer = remember { openSheetCount.incrementAndGet() == 1 }
     DisposableEffect(Unit) {
         onDispose { openSheetCount.decrementAndGet() }
+    }
+
+    if (!wide) {
+        val sheetState = rememberModalBottomSheetState()
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+            /*
+             * 遮罩只由第一层画。
+             *
+             * `ModalBottomSheet` 默认遮罩是 0.32，比侧边面板的 0.18 还重；
+             * 不统一的话同一个面板在平板和手机上暗得不一样。二级面板传 0，
+             * 亮度完全由第一层决定。
+             */
+            scrimColor = MaterialTheme.colorScheme.scrim.copy(
+                alpha = if (isFirstLayer) SCRIM_ALPHA else 0f,
+            ),
+            dragHandle = { BottomSheetDefaults.DragHandle() },
+        ) {
+            content()
+        }
+        return
     }
 
     Dialog(
@@ -190,11 +227,36 @@ fun AdaptiveSheet(
         SideEffect {
             val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
             WindowCompat.setDecorFitsSystemWindows(window, false)
-            window.setLayout(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-            )
-            window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+
+            /*
+             * 窗口参数一次性写好（7）：铺满整个显示区、从左上角起、关掉系统 dim。
+             *
+             * 逐条对应文件头那几条实测结论：
+             * - `FLAG_LAYOUT_IN_SCREEN`：忽略状态栏 / 挖孔安全区这类装饰，真正铺满。
+             *   只给 `MATCH_PARENT` + `FLAG_LAYOUT_NO_LIMITS` 时，窗口会被顶下来
+             *   一条（实测约 10dp），面板上缘和自绘遮罩都从那条线才开始。
+             * - `layoutInDisplayCutoutMode = ALWAYS`：平板横屏时前置摄像头一侧是
+             *   挖孔安全区，同样会把窗口顶下去。
+             * - `gravity = TOP|START`：默认 CENTER，窗口尺寸和显示区不完全一致时
+             *   会上下各留一半的缝。
+             * - 清 `FLAG_DIM_BEHIND` + `dimAmount = 0`：系统 dim（主题里 0.6）叠在
+             *   自绘遮罩下面会让主界面黑得发闷，二级面板再开一个窗口又压一层。
+             *   压暗只由第一层的自绘遮罩负责（见 [SCRIM_ALPHA]）。
+             */
+            val lp = window.attributes
+            lp.width = WindowManager.LayoutParams.MATCH_PARENT
+            lp.height = WindowManager.LayoutParams.MATCH_PARENT
+            lp.gravity = Gravity.TOP or Gravity.START
+            lp.flags = lp.flags or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+            lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND.inv()
+            lp.dimAmount = 0f
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+            window.attributes = lp
 
             // 1. 关掉 Dialog 自带的缩放淡入，只留我们自己的右侧滑入。
             window.setWindowAnimations(0)
