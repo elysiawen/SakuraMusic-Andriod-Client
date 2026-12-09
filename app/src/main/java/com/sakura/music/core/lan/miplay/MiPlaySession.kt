@@ -125,6 +125,26 @@ class MiPlaySession(
     private var rtspSocket: Socket? = null
 
     /**
+     * RTSP / 音频通道的**写锁**。
+     *
+     * 单连接模式下 `audioSocket === rtspSocket`，有三条路径会在不同线程往同一个
+     * fd 上写：
+     *
+     * - `streamLoop`（推流协程）：每个 AU 的 RTP 帧；
+     * - `sendTimeOffset`：切歌 / seek（`load` 所在的 IO 线程）、恢复播放（UI 线程）、
+     *   首帧兜底（推流协程）；
+     * - `startRtspKeepalive`（保活协程）：应答设备的 OPTIONS / GET_PARAMETER。
+     *
+     * `SocketOutputStream.write` 不是原子的：两条线程同时写会把字节**交错**在
+     * 一起——设备收到半个 RTP 包加半条 RTSP 消息，轻则丢帧，重则整条流错位。
+     * 表现是偶发的「卡一下」甚至断流，而且只在切歌 / 暂停恢复 / 设备发 OPTIONS
+     * 撞在一起的时刻出现，最难查。
+     *
+     * 写的数据量都很小（一帧 ~1.4KB、一条 RTSP 几十字节），一把锁的争用可以忽略。
+     */
+    private val writeLock = Any()
+
+    /**
      * 握手读泵已经读到、但还没被消费的字节。
      *
      * 交接给运行期保活泵。丢掉的话，设备在 PLAY 之后立刻发的第一条 OPTIONS
@@ -754,17 +774,26 @@ class MiPlaySession(
 
                         if (msg.method == "TEARDOWN") {
                             Log.d(TAG, "$targetHost 设备发来 TEARDOWN，结束投送")
-                            out.write(MiPlayRtsp.genericOk(cfg, msg.cseq))
-                            out.flush()
+                            synchronized(writeLock) {
+                                out.write(MiPlayRtsp.genericOk(cfg, msg.cseq))
+                                out.flush()
+                            }
                             stop()
                             return@launch
                         }
-                        if (msg.method == "OPTIONS") {
-                            out.write(MiPlayRtsp.optionsResponse(cfg, msg.cseq, true))
-                        } else {
-                            out.write(MiPlayRtsp.genericOk(cfg, msg.cseq))
+                        /*
+                         * 应答也要和推流、TIME_OFFSET 互斥（见 [writeLock]）：
+                         * 这条 socket 在单连接模式下就是音频通道，两条线程同时写
+                         * 会把 RTSP 文本掺进 RTP 帧里。
+                         */
+                        synchronized(writeLock) {
+                            if (msg.method == "OPTIONS") {
+                                out.write(MiPlayRtsp.optionsResponse(cfg, msg.cseq, true))
+                            } else {
+                                out.write(MiPlayRtsp.genericOk(cfg, msg.cseq))
+                            }
+                            out.flush()
                         }
-                        out.flush()
                     }
                 }
             } catch (_: Exception) {
@@ -1325,10 +1354,17 @@ class MiPlaySession(
                  * 上层据此摘设备，而不是让循环继续空转、进度条继续走。
                  */
                 val frames = MiPlayPacketizer.packetizeAu(au, ptsUs, state, nowUs())
-                for (frame in frames) {
-                    out.write(frame)
+                /*
+                 * 一整个 AU 的帧必须**连着**写完，中间不能被别的线程插进来
+                 * （见 [writeLock] 的说明）。锁只包住写，不包等帧，所以不会
+                 * 拖慢节奏。
+                 */
+                synchronized(writeLock) {
+                    for (frame in frames) {
+                        out.write(frame)
+                    }
+                    out.flush()
                 }
-                out.flush()
 
                 sentCount++
                 lastSendUs = nowUs()
@@ -1891,9 +1927,11 @@ class MiPlaySession(
         timeOffsetUs = offsetUs
         val socket = rtspSocket ?: return
         runCatching {
-            val out = socket.getOutputStream()
-            out.write(MiPlayRtsp.timeOffset(nextTimeOffsetCseq(), offsetUs.toLong()))
-            out.flush()
+            synchronized(writeLock) {
+                val out = socket.getOutputStream()
+                out.write(MiPlayRtsp.timeOffset(nextTimeOffsetCseq(), offsetUs.toLong()))
+                out.flush()
+            }
         }
     }
 

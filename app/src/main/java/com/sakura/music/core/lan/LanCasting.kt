@@ -2381,7 +2381,17 @@ class LanCasting(
             playbackCenter.state.first { state ->
                 state.current?.key == trackKey && state.lyric.isNotEmpty()
             }.lyric
-        } ?: playbackCenter.state.value.lyric
+        } ?: run {
+            /*
+             * 兜底也要认曲目。
+             *
+             * 直接 `state.value.lyric` 会把**上一首**的歌词推给设备：用户切到一首
+             * 没有歌词的歌，屏幕上却还是上一首的歌词。曲目已经不是这一首时就给
+             * 空列表——那正是「这首没歌词」的结论。
+             */
+            val current = playbackCenter.state.value
+            if (current.current?.key == trackKey) current.lyric else emptyList()
+        }
     }
 
     internal companion object {

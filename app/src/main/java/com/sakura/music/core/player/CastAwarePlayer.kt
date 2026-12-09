@@ -130,7 +130,27 @@ class CastAwarePlayer(
             base.playlist.toMutableList().also { it[index] = data }
         }
 
-        return base.buildUpon()
+        /*
+         * 位置必须钳在时长以内。
+         *
+         * `SimpleBasePlayer` 校验状态时断言「位置 <= 时长」，而设备报的时长经常
+         * 是 0——部分 DLNA 渲染器的 `GetMediaInfo` 不返回 `MediaDuration`，
+         * 妙播的 WFD 通道也没有时长回传。这时我们沿用真播放器的时长，两边基准
+         * 不一致，片尾那几帧就会算出「播到 253 秒 / 总长 252 秒」，直接把会话
+         * 带崩（`IllegalArgumentException`）。
+         */
+        val durationMs = if (snapshot.durationMs > 0) {
+            snapshot.durationMs
+        } else {
+            data.durationUs.takeIf { it > 0 && it != C.TIME_UNSET }?.div(1000) ?: 0L
+        }
+        val positionMs = if (durationMs > 0) {
+            snapshot.positionMs.coerceIn(0L, durationMs)
+        } else {
+            snapshot.positionMs.coerceAtLeast(0L)
+        }
+
+        var builder = base.buildUpon()
             /*
              * `STATE_READY` + `playWhenReady` 是通知栏显示「播放中 / 已暂停」的
              * 全部依据。投送设备在缓冲时 `aggregate.state` 是 `TRANSITIONING`，
@@ -142,15 +162,25 @@ class CastAwarePlayer(
             .setPlaybackSuppressionReason(Player.PLAYBACK_SUPPRESSION_REASON_NONE)
             .setIsLoading(false)
             .setPlayerError(null)
-            .setPlaylist(playlist)
             /*
              * 位置用常量而不是外推器：`aggregate` 本来就是按墙钟外推到「此刻」
              * 的值，再来一层外推就是重复计算。系统侧拿到 position + speed 之后
              * 自己会往前插值，我们只要在漂出 1 秒时纠正一次（见服务里的刷新）。
              */
-            .setContentPositionMs(snapshot.positionMs.coerceAtLeast(0L))
+            .setContentPositionMs(positionMs)
             .setAvailableCommands(castCommands(base.availableCommands))
-            .build()
+
+        /*
+         * **队列只在真的改过时才重新塞回去。**
+         *
+         * `setPlaylist` 会让 `SimpleBasePlayer` 重建 Timeline；而我们会每秒刷新
+         * 好几次位置，每次都重建就等于每秒给所有监听者（`PlaybackCenter`、
+         * 通知栏）发一串「时间线变了」。没改过就保持原对象，事件自然就没有。
+         */
+        if (playlist !== base.playlist) {
+            builder = builder.setPlaylist(playlist)
+        }
+        return builder.build()
     }
 
     /**

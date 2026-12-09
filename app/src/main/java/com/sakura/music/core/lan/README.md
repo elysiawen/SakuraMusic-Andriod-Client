@@ -573,21 +573,31 @@ PCM 喂给配置成 48kHz 的编码器是错的（声音快 8.8%，整首歌变�
 
 ### 投放期间本机必须静音，切歌也要重新静音
 
-首次投放时 `castTrack` 会 `playbackCenter.pause()`，但**用户点「下一首」不走那条路**：
-`PlaybackCenter.next()` → `seekToNextMediaItem()` 是**继续播放**的，本机播放器
-自动接着放新歌。
+首次投放时 `castTrack` 会 `playbackCenter.setCastingSilent(true)`，但**用户点「下一首」
+不走那条路**：`PlaybackCenter.next()` → `seekToNextMediaItem()` 是**继续播放**的，
+本机播放器自动接着放新歌。
 
 于是同一首歌从手机扬声器和电视同时出来，而且是两个不同步的声源——电视那边
 还要下载 + 编码，晚几百毫秒，听感上像回声。
 
 修了两处：
 
-1. `startTrackWatch` 里切歌投送前补一次 `pause()`；
-2. **轮询里兜底**——每轮检查 `isCasting && state.isPlaying`，还在放就再 pause。
+1. `startTrackWatch` 里切歌投送前补一次 `setCastingSilent(true)`；
+2. **轮询里兜底**——每轮检查 `isCasting && state.isPlaying`，还在放就再压一次音量。
 
-第 2 条是必要的，因为 `pause()` 和 `next()` 都是**异步**的（内部都是
-`mainScope.launch`），两者有竞态：`pause` 可能先执行，然后播放器才开始放新歌。
+第 2 条是必要的，因为 `setCastingSilent` 和 `next()` 都是**异步**的（内部都是
+`mainScope.launch`），两者有竞态：静音可能先执行，然后播放器才开始放新歌。
 用户正好撞上这个窗口，本机就出声了。轮询每 1.5 秒纠正一次，无论怎么切都不会漏。
+
+#### 为什么是「静音」而不是「暂停」
+
+早先这里是 `pause()`：本机一停，通知栏/锁屏的进度全跟着停。现在通知栏由
+`core/player/CastAwarePlayer.kt` 直接映射投送状态（媒体会话的 player 是它，
+不是原生 ExoPlayer），所以暂停本机已经不会影响通知栏了。
+
+但**仍然保持静音播放**：队列推进、播完自动切下一首、`startTrackWatch` 的
+「当前曲目变了」都靠本机播放器在走。真把它停了，这些都要另写一套驱动逻辑，
+而收益只是省一次解码——投送本身（妙播）已经是 CPU 大户，意义不大。
 
 `resumeLocalOnRelease` 不受影响：它记录的是「首次投放时本机在不在放」，
 退出投放时据此决定要不要接回去，切歌不该改那个判断。

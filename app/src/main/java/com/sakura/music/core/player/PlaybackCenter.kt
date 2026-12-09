@@ -1539,19 +1539,21 @@ class PlaybackCenter(
     private suspend fun loadLyrics(track: UnifiedTrack) {
         val source = track.sourceOf(preferredPlatform ?: Platform.UNKNOWN) ?: track.primarySource ?: return
         val key = "${source.platform.id}:${source.id}"
+        /*
+         * 记下这次是为**哪一首**发的请求。
+         *
+         * 歌词是网络请求，回来时用户很可能已经切歌了。不校验的话，上一首的
+         * 响应会写进当前状态：新歌明明没歌词，显示出来的却是上一首的歌词
+         * （用户报的正是这个）。切得越快、上一首歌词越慢，越容易中。
+         */
+        val trackKey = track.key
 
         lyricCache[key]?.let { cached ->
-            _state.update {
-                it.copy(
-                    lyric = cached,
-                    lyricWordByWord = cached.any { line -> line.words.isNotEmpty() },
-                    lyricLoading = false,
-                )
-            }
+            applyLyrics(trackKey, cached)
             return
         }
 
-        _state.update { it.copy(lyricLoading = true) }
+        _state.update { if (it.current?.key == trackKey) it.copy(lyricLoading = true) else it }
         val lines = runCatching {
             val result = api.lyric(source.platform, source.id)
             // 逐字歌词与按行歌词同时保留：解析不出字级时间轴时 parseResult 自动按行降级。
@@ -1559,12 +1561,27 @@ class PlaybackCenter(
         }.getOrDefault(emptyList())
 
         if (lines.isNotEmpty()) lyricCache[key] = lines
-        _state.update {
-            it.copy(
-                lyric = lines,
-                lyricWordByWord = lines.any { line -> line.words.isNotEmpty() },
-                lyricLoading = false,
-            )
+        applyLyrics(trackKey, lines)
+    }
+
+    /**
+     * 把歌词写进状态，**只在当前曲目还是 [trackKey] 时**。
+     *
+     * 这是「上一首的歌词串到这一首」的唯一根治点：`onTrackChanged` 虽然会清空
+     * 歌词，但清完之后一个迟到的、属于上一首的响应照样能写回来。空结果也要
+     * 正常写入——那正是「这首没有歌词」的结论。
+     */
+    private fun applyLyrics(trackKey: String, lines: List<LyricLine>) {
+        _state.update { state ->
+            if (state.current?.key != trackKey) {
+                state
+            } else {
+                state.copy(
+                    lyric = lines,
+                    lyricWordByWord = lines.any { line -> line.words.isNotEmpty() },
+                    lyricLoading = false,
+                )
+            }
         }
     }
 
