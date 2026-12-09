@@ -115,3 +115,4 @@ without Web effects is never produced.
 
 **When committing**: just add `nowplaying-web/` (sources) and `.github/workflows/` to Git. Generated
 assets never need `git add`, and there is no drift between changed sources and stale bundles.
+
