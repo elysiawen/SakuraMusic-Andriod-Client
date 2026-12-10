@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -233,9 +232,14 @@ fun TogetherPartnerSheet(
 
     SheetScaffold(title = "一起听记录", onDismiss = onDismiss) {
         /*
-         * 同上：横屏侧边面板高度固定，内容超出要能滚，否则被裁。
-         * 内层的明细列表仍有自己的 `heightIn(max = 320.dp)`，那是嵌在
-         * 滚动容器里的二级列表，封顶是对的。
+         * 整页**一个**滚动容器。
+         *
+         * 之前明细列表自己又套了一层 `heightIn(max = 320.dp) + verticalScroll`，
+         * 结果是「两段滚动」：面板里真正能滑的只有上面那 320dp，最后一行被硬切
+         * 在半行上（文字看着像被截断），下面一大片是永远到不了的白。
+         *
+         * 明细最多两百条，全部交给外层滚动即可——列表跟着页面一起滚，行不会被
+         * 切，空白也不会出现。这也是其它面板（`DeviceSheet` / `LanSheet`）的做法。
          */
         Column(
             modifier = Modifier
@@ -327,11 +331,14 @@ private fun PartnerDetailBody(detail: TogetherPartnerDetail, fallbackName: Strin
             }
 
             else -> {
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 320.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
+                /*
+                 * 只排内容，不再自己滚动：滚动由外层那一个容器负责。
+                 *
+                 * 这里套 `heightIn + verticalScroll` 会让列表在 320dp 处被裁成
+                 * 半行，外层的滚动又因为「内容高度够了」而不动——见上面
+                 * `TogetherPartnerSheet` 里的说明。
+                 */
+                Column(modifier = Modifier.fillMaxWidth()) {
                     items.forEach { item ->
                         Row(
                             modifier = Modifier

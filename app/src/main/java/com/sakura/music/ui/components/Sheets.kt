@@ -650,7 +650,18 @@ fun TrackActionsSheet(
     extraActions: List<SheetAction> = emptyList(),
 ) {
     SheetScaffold(title = track.title.ifBlank { "未知歌曲" }, onDismiss = onDismiss) {
-        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+        /*
+         * 外层套滚动：横屏侧边面板的高度是固定的（屏幕高减标题行），这首的
+         * 动作行多起来（音质 / 下一首 / 收藏 / 添加 / 歌手 / 专辑 / 更多）
+         * 会超出一屏，没有滚动的话最后两行就永远看不见——和「一起听记录」
+         * 那张被裁半行的面板是同一类毛病。
+         */
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 4.dp),
+        ) {
             if (onPickQuality != null && qualityLabel != null) {
                 ActionRow(
                     label = "音质（当前：$qualityLabel）",
@@ -773,7 +784,13 @@ fun ActionsSheet(
     onDismiss: () -> Unit,
 ) {
     SheetScaffold(title = title, onDismiss = onDismiss) {
-        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+        // 动作条数由调用方决定，横屏侧边面板装不下时要能滚（理由同 `TrackActionSheet`）。
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 4.dp),
+        ) {
             actions.forEach { action ->
                 ActionRow(
                     label = action.label,
