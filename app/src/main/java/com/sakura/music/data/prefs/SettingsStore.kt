@@ -478,7 +478,7 @@ class SettingsStore(private val context: Context, private val scope: CoroutineSc
         else prefs[Keys.DisabledCapabilities] = disabledCapabilities
     }
 
-    /** 保存网关地址；传进来的地址解析不了时回落到默认值。 */
+    /** 保存网关地址；传进来的地址解析不了时回落到默认值（默认值为空，等于清掉地址）。 */
     fun setGatewayUrl(raw: String) {
         val normalized = normalizeGatewayUrl(raw) ?: DEFAULT_GATEWAY_URL
         gatewayPrefs.edit().putString(KEY_GATEWAY_URL, normalized).apply()
@@ -492,7 +492,8 @@ class SettingsStore(private val context: Context, private val scope: CoroutineSc
     companion object {
         /**
          * 构建时注入的默认地址，见 `gradle.properties` 的 `sakura.gateway.url`。
-         * 应用内改地址改的是它之上的覆盖值，「恢复默认」就是回到这里。
+         * 默认是**空的**：不内置内网地址，首次启动由用户在登录页自己填。
+         * 应用内保存的地址只是它之上的覆盖值；它为空时「恢复默认」也就没有意义。
          */
         val DEFAULT_GATEWAY_URL: String = BuildConfig.GATEWAY_BASE_URL
 

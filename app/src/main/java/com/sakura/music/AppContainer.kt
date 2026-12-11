@@ -152,14 +152,13 @@ class AppContainer(private val appContext: Context) {
     /**
      * 网关地址。
      *
-     * 默认值来自构建配置（`gradle.properties` 里的 `sakura.gateway.url`），
-     * 但可以在「设置 → 网络」里改；改过之后以本地保存的为准。
+     * 默认是空串：包里不内置内网地址，首次启动由用户在登录页填写，填过之后以本地保存的为准。
      *
      * 做成 getter 而不是字段：请求链路每次都要拿最新值，缓存成字段会在改地址后继续打旧地址。
      */
     val gatewayBaseUrl: String get() = settings.gatewayUrlNow()
 
-    /** 构建时注入的默认地址。「恢复默认」用的就是它。 */
+    /** 构建时注入的默认地址（默认为空，为空时界面上不提供「恢复默认」）。 */
     val defaultGatewayBaseUrl: String get() = SettingsStore.DEFAULT_GATEWAY_URL
 
     /**

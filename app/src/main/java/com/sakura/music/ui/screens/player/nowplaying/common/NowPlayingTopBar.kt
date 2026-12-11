@@ -23,11 +23,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Flare
 import androidx.compose.material.icons.rounded.Groups
@@ -58,7 +56,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -72,11 +73,39 @@ import com.sakura.music.ui.screens.player.nowplaying.NowPlayingSkin
 import com.sakura.music.ui.screens.player.nowplaying.NowPlayingUiState
 import com.sakura.music.ui.screens.player.nowplaying.OutputTarget
 
+/**
+ * 「经典」用的黑胶唱片图标。
+ *
+ * Material 自带的 `Album` 中心是个实心点，看着像靶心；这里按黑胶的实物画：
+ * 外圈 + 内圈两道光环，中心是空的轴孔（内外圈粗细、比例照着截图取）。
+ */
+private val RecordIcon: ImageVector = ImageVector.Builder(
+    name = "SakuraRecord",
+    defaultWidth = 24.dp,
+    defaultHeight = 24.dp,
+    viewportWidth = 24f,
+    viewportHeight = 24f,
+).addPath(
+    // 四个同心圆走 even-odd：10→8.2 是外圈，4.6→2.9 是内圈，中心留下轴孔。
+    pathData = PathParser()
+        .parsePathString(listOf(10f, 8.2f, 4.6f, 2.9f).joinToString(" ") { circlePath(it) })
+        .toNodes(),
+    // 和 Material 图标一样填纯黑：实际颜色由 Icon 的 tint 覆盖。
+    fill = SolidColor(Color.Black),
+    pathFillType = PathFillType.EvenOdd,
+).build()
+
+/** 以 (12, 12) 为圆心、[radius] 为半径的一整圈，两段半圆弧拼成。 */
+private fun circlePath(radius: Float): String =
+    "M12,${12f - radius} " +
+        "a$radius,$radius 0 1,0 0,${radius * 2} " +
+        "a$radius,$radius 0 1,0 0,${-radius * 2} Z"
+
 /** 每种播放页样式的小图标，顶栏菜单与设置页共用。 */
 val NowPlayingStyle.icon: ImageVector
     get() = when (this) {
-        // 经典：取「经典」本义——典籍、传世之作，用翻开的书本。
-        NowPlayingStyle.Classic -> Icons.Rounded.AutoStories
+        // 经典：黑胶唱片——这张皮肤就是桌面端全屏播放页的复刻，唱片最好认。
+        NowPlayingStyle.Classic -> RecordIcon
         NowPlayingStyle.Md3 -> Icons.Rounded.MusicNote
         NowPlayingStyle.Nebbia -> Icons.Rounded.WaterDrop
         NowPlayingStyle.Lumiere -> Icons.Rounded.Flare

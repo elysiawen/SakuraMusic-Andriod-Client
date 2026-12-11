@@ -11,8 +11,14 @@ class ApiException(
     override val message: String,
 ) : Exception(message) {
 
-    /** 未登录 / 会话过期。 */
-    val isUnauthorized: Boolean get() = status == 401 || code == "unauthorized"
+    /**
+     * 未登录 / 会话过期。
+     *
+     * 只认 `code`，不看状态码：网关的 401 不止一种——密码错误是 `invalid_credentials`、
+     * 播放令牌过期是 `stream_token_invalid`，把它们一并当成会话失效，登录页就会把
+     * 「密码不正确」显示成「登录已过期，请重新登录」，用户只会更糊涂。
+     */
+    val isUnauthorized: Boolean get() = code == "unauthorized"
 
     /** 播放令牌过期，需要重新调用 `play/resolve`。 */
     val isStreamTokenExpired: Boolean get() = code == "stream_token_invalid"

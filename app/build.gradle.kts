@@ -9,13 +9,13 @@ plugins {
 
 /**
  * 网关地址：优先取 Gradle 属性（gradle.properties / local.properties / -P 命令行），
- * 其次取环境变量，最后回落到 Android 模拟器访问宿主机的 10.0.2.2。
+ * 其次取环境变量，都没有就留空——应用不再内置默认地址，由用户在登录页填。
  */
 val gatewayUrl: String = sequenceOf(
     rootProject.findProperty("sakura.gateway.url") as String?,
     providers.gradleProperty("sakura.gateway.url").orNull,
     providers.environmentVariable("SAKURA_GATEWAY_URL").orNull,
-).firstOrNull { !it.isNullOrBlank() } ?: "http://10.0.2.2:8787"
+).firstOrNull { !it.isNullOrBlank() } ?: ""
 
 // 签名材料不入库；文件不存在时 release 包只是不签名，而不是构建失败。
 val keystoreProps = Properties().apply {

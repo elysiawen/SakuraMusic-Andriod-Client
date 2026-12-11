@@ -62,9 +62,8 @@ class AuthRepository(
     /**
      * 冷启动时调用一次：只有本机留着会话时才去连网关确认登录态。
      *
-     * 首次安装时 `/api/auth/me` 最多也只会回答「没登录」，而构建时注入的默认地址
-     * 在真机上根本不可达；发出去只会让启动页干等连接超时，还把「修改网关地址」
-     * 的入口挡在后面。等用户真的点登录、或主动配置地址时再连不迟。
+     * 首次安装时连网关地址都还没填，`/api/auth/me` 发出去只会报「地址无效」，
+     * 还把「填写服务器地址」的入口挡在后面。等用户真的点登录、或主动配置地址时再连不迟。
      */
     suspend fun refreshIfSessionExists() {
         if (_state.value.user != null || cookies.hasSessionCookie()) refresh()

@@ -101,7 +101,7 @@ fun GatewayDialog(onDismiss: () -> Unit) {
                         status = null
                     },
                     label = { Text("地址") },
-                    placeholder = { Text("http://10.0.2.2:8787") },
+                    placeholder = { Text("http://192.168.1.5:8787") },
                     singleLine = true,
                     enabled = !busy,
                     isError = text.isNotBlank() && normalized == null,
@@ -137,14 +137,17 @@ fun GatewayDialog(onDismiss: () -> Unit) {
                     TextButton(onClick = { testHere() }, enabled = !busy && normalized != null) {
                         Text("测试连接")
                     }
-                    TextButton(
-                        onClick = {
-                            text = container.defaultGatewayBaseUrl
-                            status = null
-                        },
-                        enabled = !busy,
-                    ) {
-                        Text("恢复默认")
+                    // 包里没内置默认地址时不摆这个按钮：点它只会把输入框清空。
+                    if (container.defaultGatewayBaseUrl.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                text = container.defaultGatewayBaseUrl
+                                status = null
+                            },
+                            enabled = !busy,
+                        ) {
+                            Text("恢复默认")
+                        }
                     }
                     if (busy) {
                         CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))

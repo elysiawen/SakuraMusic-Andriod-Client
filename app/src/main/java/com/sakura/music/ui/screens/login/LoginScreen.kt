@@ -61,6 +61,13 @@ fun LoginScreen() {
     }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val gatewayUrl by container.settings.gatewayUrl.collectAsStateWithLifecycle()
+    /*
+     * 包里不再内置默认网关地址，所以首次安装时这里一定是空的。
+     * 地址没填就发请求只会报「地址无效」，不如直接把填地址的弹层打开。
+     */
+    val missingGateway = gatewayUrl.isBlank()
+    // 点过登录却没填地址：卡片里补一句，别让人以为按钮没反应。
+    var gatewayWarned by remember { mutableStateOf(false) }
     var passwordVisible by remember { mutableStateOf(false) }
     var showGateway by remember { mutableStateOf(false) }
 
@@ -175,11 +182,27 @@ fun LoginScreen() {
                     )
                 }
 
+                if (missingGateway && gatewayWarned) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "请先填写服务器地址，再登录。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
                 Spacer(Modifier.height(20.dp))
 
                 PrimaryButton(
                     text = if (state.registerMode) "注册并进入" else "登录",
-                    onClick = viewModel::submit,
+                    onClick = {
+                        if (missingGateway) {
+                            gatewayWarned = true
+                            showGateway = true
+                        } else {
+                            viewModel.submit()
+                        }
+                    },
                     enabled = state.canSubmit,
                     loading = state.busy,
                 )
@@ -188,15 +211,22 @@ fun LoginScreen() {
             Spacer(Modifier.height(22.dp))
 
             Text(
-                text = "网关地址：$gatewayUrl",
+                text = if (missingGateway) "尚未设置服务器地址" else "网关地址：$gatewayUrl",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (missingGateway) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(2.dp))
             // 地址填错时这里是唯一的出口：连不上网关就登不进去，自然也进不到设置页。
             TextButton(onClick = { showGateway = true }) {
-                Text("修改网关地址", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    text = if (missingGateway) "填写服务器地址" else "修改网关地址",
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
 
             Spacer(Modifier.height(32.dp))

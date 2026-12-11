@@ -420,7 +420,7 @@ fun SettingsScreen(navigator: SakuraNavigator) {
             SakuraCard {
                 SettingRow(
                     title = "网关地址",
-                    subtitle = gatewayUrl,
+                    subtitle = gatewayUrl.ifBlank { "未设置" },
                     onClick = { showGateway = true },
                     trailing = {
                         Text(

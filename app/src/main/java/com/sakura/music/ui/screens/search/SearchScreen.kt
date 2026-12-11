@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -35,9 +36,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,17 +56,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sakura.music.data.model.Platform
@@ -470,9 +477,10 @@ private fun PlatformSoloLabel(platform: Platform) {
 /**
  * 平台维度靠左、内容类型靠右（与桌面 / 网页端一致）。
  *
- * 不用「屏幕够宽才分组」这种猜阈值的做法：先量出两组的实际宽度，
- * 同一行放得下就分列两端，放不下就平台在上、类型在下，类型仍然靠右。
- * 换字号、多一个平台、单平台变成静态标识都不会让类型页签跑回左边。
+ * 不用「屏幕够宽才分组」这种猜阈值的做法：先量出两组的实际宽度。
+ * 一行放得下就分列两端；放不下就把左侧平台组收成一枚下拉（优先收左边），
+ * 类型页签仍然靠右；连「平台下拉 + 类型页签」都放不下时，类型组也收成下拉。
+ * 只启用一个平台时左侧是不让选的静态标识，收起来没有意义，就只收右侧类型组。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -485,17 +493,26 @@ private fun SearchFilterBar(
     onType: (SearchType) -> Unit,
 ) {
     val gapPx = with(LocalDensity.current) { 10.dp.roundToPx() }
-    Layout(
+    SubcomposeLayout(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 2.dp),
-        content = {
+    ) { constraints ->
+        val width = constraints.maxWidth
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        // 量自然宽度时不能设上界：FlowRow 撞到上界会提前换行，量出来就永远是屏宽。
+        val unbounded = loose.copy(maxWidth = Constraints.Infinity)
+
+        val platformChips = subcompose(FilterSlot.PlatformChips) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 PlatformChips(enabledPlatforms, soloPlatform, selectedPlatform, onPlatform)
             }
+        }.first().measure(unbounded)
+
+        val typeChips = subcompose(FilterSlot.TypeChips) {
             FlowRow(
                 // 既要贴右又要留间距：光用 Arrangement.End 会把 chip 挤在一起。
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
@@ -503,26 +520,116 @@ private fun SearchFilterBar(
             ) {
                 TypeChips(type, onType)
             }
-        },
-    ) { measurables, constraints ->
-        val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val platform = measurables[0].measure(loose)
-        val types = measurables[1].measure(loose)
-        val width = constraints.maxWidth
-        val sameRow = platform.width + types.width + gapPx <= width
-        val height = if (sameRow) {
-            maxOf(platform.height, types.height)
+        }.first().measure(unbounded)
+
+        // 一排放不下：左边的平台组收成下拉，标签直接显示当前选中的平台。
+        val platformMenu = if (
+            soloPlatform == null && platformChips.width + typeChips.width + gapPx > width
+        ) {
+            subcompose(FilterSlot.PlatformMenu) {
+                FilterDropdown(label = selectedPlatform?.label ?: "全部") { close ->
+                    DropdownChoice("全部", selectedPlatform == null) {
+                        close()
+                        onPlatform(null)
+                    }
+                    enabledPlatforms.forEach { platform ->
+                        DropdownChoice(platform.label, selectedPlatform == platform) {
+                            close()
+                            onPlatform(platform)
+                        }
+                    }
+                }
+            }.first().measure(loose)
         } else {
-            platform.height + types.height + gapPx
+            null
         }
-        layout(width, height) {
-            platform.placeRelative(0, 0)
-            types.placeRelative(
-                x = width - types.width,
-                y = if (sameRow) 0 else platform.height + gapPx,
-            )
+
+        val left = platformMenu ?: platformChips
+
+        // 收了左边还是放不下，再把右边的类型组也收成下拉。
+        val typeMenu = if (left.width + typeChips.width + gapPx > width) {
+            subcompose(FilterSlot.TypeMenu) {
+                FilterDropdown(label = type.label) { close ->
+                    SearchType.entries.forEach { item ->
+                        DropdownChoice(item.label, item == type) {
+                            close()
+                            onType(item)
+                        }
+                    }
+                }
+            }.first().measure(loose)
+        } else {
+            null
+        }
+
+        val right = typeMenu ?: typeChips
+        layout(width, maxOf(left.height, right.height)) {
+            left.placeRelative(0, 0)
+            right.placeRelative(width - right.width, 0)
         }
     }
+}
+
+/** 过滤栏里可以单独量、单独摆放的几块。 */
+private enum class FilterSlot { PlatformChips, TypeChips, PlatformMenu, TypeMenu }
+
+/** 收起来的过滤器：外形与页签一致，点开才给下拉选项。 */
+@Composable
+private fun FilterDropdown(
+    label: String,
+    menu: @Composable ColumnScope.(close: () -> Unit) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Surface(
+            modifier = Modifier.clickable { expanded = true },
+            shape = MaterialTheme.shapes.extraSmall,
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            menu { expanded = false }
+        }
+    }
+}
+
+/** 下拉里的一项：当前生效的那项用强调色标出来。 */
+@Composable
+private fun DropdownChoice(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    DropdownMenuItem(
+        text = {
+            Text(
+                text = label,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+            )
+        },
+        onClick = onClick,
+    )
 }
 
 /** 左侧平台页签：设置里关掉的不占位，只剩一个时改放静态标识。 */
