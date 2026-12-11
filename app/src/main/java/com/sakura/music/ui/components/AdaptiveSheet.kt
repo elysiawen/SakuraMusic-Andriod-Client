@@ -54,6 +54,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 侧边面板的关闭动作。
@@ -177,10 +178,41 @@ fun AdaptiveSheet(
      *
      * **计数必须放在宽/窄分支之前**：窄屏的 `ModalBottomSheet` 也自带遮罩
      * （`scrimColor`），两级底部弹层叠起来同样会「打开二级菜单更暗一下」。
+     *
+     * ## 为什么计数在 `SideEffect` 里做，而不是 `remember`
+     *
+     * 有一种层级变化不是「叠加」而是**替换**：曲目菜单（一级）点「投送到设备」时，
+     * 调用方会先 `onDismiss()` 把一级从组合里摘掉，再挂载二级。
+     *
+     * 写在 `remember` 里的话，它发生在**组合阶段**——那时一级只是被标记为
+     * 「不再组合」，它的 `onDispose` 要等应用阶段才跑。于是二级读到 2，
+     * 判定自己「不是第一层」，一张遮罩都不画，而一级的遮罩已经随它一起走了。
+     * 用户看到的就是「呼出二级菜单之后，旁边那个压暗的就没了」。
+     *
+     * `SideEffect` 在应用阶段、**所有 `onDispose` 都跑完之后**执行，那时计数
+     * 已经真实反映「一级没了」（0 → 1），二级自然成为第一层。
+     * 真叠加的场景（设备列表 → 设备详情）一级不会 dispose，计数照样是 2，
+     * 行为完全不变。
+     *
+     * 用 `AtomicBoolean` 而不是 `mutableStateOf` 记「登记过没有」：它只是给
+     * `SideEffect` 当一次性开关，变成 state 会白白多触发一次重组。
      */
-    val isFirstLayer = remember { openSheetCount.incrementAndGet() == 1 }
+    var isFirstLayer by remember { mutableStateOf(false) }
+    val registered = remember { AtomicBoolean(false) }
+    SideEffect {
+        if (registered.compareAndSet(false, true)) {
+            isFirstLayer = openSheetCount.incrementAndGet() == 1
+        }
+    }
     DisposableEffect(Unit) {
-        onDispose { openSheetCount.decrementAndGet() }
+        onDispose {
+            /*
+             * 没走到 `SideEffect` 就被移除的（首帧就被父级条件摘掉）不该减：
+             * 它也没加过。多减一次会让之后所有面板都误判成「非第一层」，
+             * 从此谁都不画遮罩。
+             */
+            if (registered.get()) openSheetCount.decrementAndGet()
+        }
     }
 
     if (!wide) {

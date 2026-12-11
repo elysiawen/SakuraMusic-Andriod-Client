@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.DropdownMenu
@@ -487,21 +488,27 @@ private fun StatusChip(
         radioLabel?.let { add(it) }
     }.joinToString(" · ")
     /*
-     * 图标统一用 `Cast`。
+     * 图标分两种：讲「声音在哪」用 `Cast`，只讲「内容从哪来」用 `Radio`。
      *
-     * 投放、跟随别人、别人跟随我——这三种状态说的都是同一件事：
-     * **声音现在在哪台设备上**。所以它们该共用一枚图标，让用户一眼认出
+     * 投放、跟随别人、别人跟随我——这三种说的都是同一件事：
+     * **声音现在在哪台设备上**。所以它们共用一枚 `Cast`，让用户一眼认出
      * 「这枚胶囊讲的是输出路由」，而不是去分辨 `Sync` / `Groups` / `Cast`
-     * 三个形状的差别。
+     * 三个形状的差别。（早先按状态换图标，实际效果是三个都认不出来，
+     * 尤其 `Sync` 会被读成「正在同步」，和「跟随」不是一回事。）
      *
-     * 原来这里按状态换图标（Sync / Groups / Cast），本意是让状态更具体，
-     * 实际效果是三个都认不出来——尤其 `Sync` 会被读成「正在同步」，
-     * 和「跟随」不是一回事。用户要求「统一用投放的图标」，正是这个意思。
+     * **但电台不属于这一类。** 电台是「内容从哪来」——声音仍然从这台手机
+     * 出来，没有任何设备被接管。以前它跟着 `Cast` 走，用户看到投放图标
+     * 会以为手机把声音投到别的设备上去了。所以「只有电台、没有任何路由
+     * 状态」时换成 `Radio`。
      *
-     * 状态之间的区别交给文案（`跟随 X 中` / `2 台设备跟随中` / `投送到 X`），
-     * 文字永远比图标准确。
+     * 两者同时存在（边投送边听电台）仍然用 `Cast`：那时候「声音在哪」比
+     * 「内容从哪来」更该被一眼看到，电台那半句文案会照常跟在后面。
+     *
+     * 状态之间的区别主要还是交给文案（`跟随 X 中` / `2 台设备跟随中` /
+     * `投送到 X` / `网易云电台`），文字永远比图标准确。
      */
-    val icon = Icons.Rounded.Cast
+    val hasRoute = castingText != null || followingName != null || followersText != null
+    val icon = if (hasRoute) Icons.Rounded.Cast else Icons.Rounded.Radio
     val foreground = if (desktop) {
         Color.White.copy(alpha = 0.9f)
     } else {

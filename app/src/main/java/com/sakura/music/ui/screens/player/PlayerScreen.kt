@@ -64,6 +64,7 @@ import com.sakura.music.data.prefs.PlayMode
 import com.sakura.music.data.remote.friendlyMessage
 import com.sakura.music.ui.appContainer
 import com.sakura.music.ui.components.AddToPlaylistSheet
+import com.sakura.music.ui.components.CastTargetSheet
 import com.sakura.music.ui.components.ChoiceSheet
 import com.sakura.music.ui.components.DeviceSheet
 import com.sakura.music.ui.components.OutputSheet
@@ -123,6 +124,7 @@ fun PlayerScreen(onCollapse: () -> Unit, navigator: SakuraNavigator) {
     var showQuality by remember { mutableStateOf(false) }
     var showActions by remember { mutableStateOf(false) }
     var showAddToPlaylist by remember { mutableStateOf(false) }
+    var showCastTargets by remember { mutableStateOf(false) }
     var showDevices by remember { mutableStateOf(false) }
     var showLan by remember { mutableStateOf(false) }
     var showTogether by remember { mutableStateOf(false) }
@@ -692,26 +694,14 @@ fun PlayerScreen(onCollapse: () -> Unit, navigator: SakuraNavigator) {
         )
     }
 
-    if (showQuality) {
-        ChoiceSheet(
-            title = "音质",
-            options = state.qualityOptions ?: Quality.entries,
-            selected = quality,
-            optionLabel = { qualityMenuLabel(it, state.activePlatform) },
-            optionSubtitle = { option ->
-                val size = state.qualitySizes?.get(option.id)?.let(::formatQualitySize)
-                val specLine = listOfNotNull(size, qualitySpec(option)).joinToString(" · ")
-                val statusLine = listOfNotNull(
-                    "当前设置".takeIf { option == quality },
-                    "正在播放".takeIf { option == state.actualQuality },
-                ).joinToString(" · ").ifEmpty { null }
-                listOfNotNull(specLine, statusLine).joinToString("\n").ifEmpty { null }
-            },
-            onSelect = { scope.launch { container.settings.setQuality(it) } },
-            onDismiss = { showQuality = false },
-        )
-    }
-
+    /*
+     * **一级菜单必须排在这里（所有二级面板之前）。**
+     *
+     * 曲目菜单现在不会在打开二级面板时关闭（见 `TrackActionsSheet` 里那段说明），
+     * 而 Compose 的 Dialog 是按挂载顺序叠的——后挂载的在上层。把它写在
+     * `ChoiceSheet` / `CastTargetSheet` / `AddToPlaylistSheet` 后面，二级面板
+     * 就会被菜单盖住。
+     */
     if (showActions) {
         TrackActionsSheet(
             track = track,
@@ -732,6 +722,36 @@ fun PlayerScreen(onCollapse: () -> Unit, navigator: SakuraNavigator) {
                 container.playbackCenter.switchPlatform(platform)
                 message = "已切换到 ${platform.label}"
             },
+            // 投送到设备：只交这一首，本机队列不动（详见 `CastTargetSheet`）。
+            onCastToDevice = { showCastTargets = true },
+        )
+    }
+
+    if (showQuality) {
+        ChoiceSheet(
+            title = "音质",
+            options = state.qualityOptions ?: Quality.entries,
+            selected = quality,
+            optionLabel = { qualityMenuLabel(it, state.activePlatform) },
+            optionSubtitle = { option ->
+                val size = state.qualitySizes?.get(option.id)?.let(::formatQualitySize)
+                val specLine = listOfNotNull(size, qualitySpec(option)).joinToString(" · ")
+                val statusLine = listOfNotNull(
+                    "当前设置".takeIf { option == quality },
+                    "正在播放".takeIf { option == state.actualQuality },
+                ).joinToString(" · ").ifEmpty { null }
+                listOfNotNull(specLine, statusLine).joinToString("\n").ifEmpty { null }
+            },
+            onSelect = { scope.launch { container.settings.setQuality(it) } },
+            onDismiss = { showQuality = false },
+        )
+    }
+
+    if (showCastTargets) {
+        CastTargetSheet(
+            track = track,
+            onDismiss = { showCastTargets = false },
+            onMessage = { message = it },
         )
     }
 

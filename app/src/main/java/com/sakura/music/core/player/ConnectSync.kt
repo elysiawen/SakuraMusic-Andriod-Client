@@ -17,6 +17,7 @@ import com.sakura.music.data.connect.VolumePayload
 import com.sakura.music.data.connect.toTrackSummary
 import com.sakura.music.data.connect.toUnifiedTrack
 import com.sakura.music.core.lan.LanPlayback
+import com.sakura.music.data.model.Platform
 import com.sakura.music.data.model.Quality
 import com.sakura.music.data.model.UnifiedTrack
 import com.sakura.music.data.prefs.PlayMode
@@ -687,6 +688,79 @@ class ConnectSync(
     }
 
     /**
+     * 把**这一首歌**交给 [target] 播放，本机的队列不动。
+     *
+     * 与 [transferTo] 的差别只在「搬什么」：
+     *
+     * - [transferTo] 交的是**整条队列**连同播到哪 —— 用户是「换台设备接着听」，
+     *   交完两边是同一份歌单；
+     * - 这里只交**一首**，对方放完就停，本机队列、播放模式、进度全都原封不动。
+     *
+     * 场景是「这首歌我想让它在那台设备上放」：不打算换设备接着听，只是让另一个
+     * 房间出声（曲目菜单里的「投送到设备」）。所以本机要暂停 —— 两处同时响是最
+     * 糟的体验；但失败必须回滚，否则用户看到的是「投送成功」的提示、实际一片安静。
+     *
+     * 协议上就是一条 `transfer`，只是 `queue` 里只有一首、`position` 为 0。
+     * 接收端走的是同一条 `loadAndPlay`，不需要任何新指令 —— 老客户端也能收。
+     */
+    suspend fun castTrackTo(target: String, track: UnifiedTrack): AckResult {
+        /*
+         * 一起听占着席位时不往外投，和 [transferTo] 同一道闸：房间的队列与进度由
+         * 服务端说了算，本机把一首歌丢出去，下一拍房间又会把播放器拽回房间那一首，
+         * 两端互相拽。
+         */
+        if (roomSeat()) return AckResult.Failed
+        if (target.isBlank() || target == client.deviceId) return AckResult.Failed
+        /*
+         * 没有取流坐标的歌投过去对方也放不出来。
+         *
+         * 协议只传 `platform` + `id`，音频永远由出声那台自己取。少了这两样，
+         * 接收端 `loadAndPlay` 会把它过滤掉、整条队列变空，然后**什么都不做**——
+         * 用户这边只会看到一次 3.5 秒的超时。与其让它静默失败，不如当场拒绝。
+         */
+        if (track.sources.none { it.platform.isKnown && it.id.isNotBlank() }) {
+            return AckResult.Failed
+        }
+
+        /*
+         * 对方正在跟随本机的话，先让它别再跟了。
+         *
+         * 跟随是**它在追本机的状态**：本机把一首歌投过去，它照做了，但下一轮漂移
+         * 检查发现「我和本机放的不是同一首」，又把自己拽回本机那首 —— 用户看到的
+         * 正是「投送了，但它跳回去了」。协议里没有「踢掉跟随者」的专用指令，
+         * 走的是给对方发 `unfollow`（同 [requestUnfollow]）。
+         *
+         * 不等确认：紧跟其后的就是 `transfer`，两条指令按序到它那边即可；
+         * 等一个送达确认会让投送多花一整个往返（最坏 3.5 秒）。
+         */
+        val followsMe = client.devices.value
+            .firstOrNull { it.deviceId == target }
+            ?.state?.following == client.deviceId
+        if (followsMe) client.sendCommand(target, ACTION_UNFOLLOW)
+
+        val before = positionAtOf(target)
+        val wasPlaying = playback.state.value.isPlaying
+        val payload = json.encodeToJsonElement(
+            TransferPayload.serializer(),
+            // `playing = true`：只交一首时，对方必须知道「交过来是要播的」。
+            TransferPayload(queue = listOf(track), index = 0, position = 0.0, playing = true),
+        ) as JsonObject
+        return when (client.sendCommand(target, ACTION_TRANSFER, payload)) {
+            ConnectOutcome.Delivered -> {
+                // 先停下再等确认：对方接手时本机还在出声，就是两个声音叠在一起。
+                playback.pause()
+                val result = awaitAck(target, before)
+                // 没送到要回滚：停在那里会让用户以为「已经投过去了」。
+                if (result == AckResult.NoResponse && wasPlaying) playback.play()
+                result
+            }
+
+            ConnectOutcome.Offline -> AckResult.Offline
+            ConnectOutcome.Fatal, ConnectOutcome.Retryable -> AckResult.Failed
+        }
+    }
+
+    /**
      * 请 [target] 把它的播放交给我（协议里的场景 A）。
      *
      * 我们只表达意图：对方收到 `release` 后会暂停自己，再以 `transfer` 把队列回传过来，
@@ -1255,6 +1329,7 @@ class ConnectSync(
         const val FOLLOW_GRACE_MS = 15_000L
         const val ACTION_TRANSFER = "transfer"
         const val ACTION_RELEASE = "release"
+        const val ACTION_UNFOLLOW = "unfollow"
 
         /** 一起听：请目标设备接走房间席位（声音切到它）。 */
         const val ACTION_TAKE_SEAT = "takeSeat"

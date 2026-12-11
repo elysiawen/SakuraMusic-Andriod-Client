@@ -214,6 +214,34 @@ fun AccountScreen(navigator: SakuraNavigator) {
         }
     }
 
+    /*
+     * 歌单操作菜单必须排在下面所有二级弹窗**之前**。
+     *
+     * 点「编辑信息」/「删除歌单」时不关这个菜单（`onClick` 只置二级状态），
+     * 一级留在下面、二级叠上来——和曲目菜单、设备列表是同一套层级。
+     * 而 Compose 的 Dialog / ModalBottomSheet 各自是一个窗口，后挂载的在上层，
+     * 所以一级写在这儿；写到二级后面就会被二级盖住，连点都点不到。
+     */
+    actionsFor?.let { playlist ->
+        ActionsSheet(
+            title = playlist.name,
+            onDismiss = { actionsFor = null },
+            actions = listOf(
+                SheetAction(
+                    label = "编辑信息",
+                    icon = Icons.Rounded.Edit,
+                    onClick = { editing = playlist },
+                ),
+                SheetAction(
+                    label = "删除歌单",
+                    icon = Icons.Rounded.Delete,
+                    destructive = true,
+                    onClick = { deleting = playlist },
+                ),
+            ),
+        )
+    }
+
     if (creating) {
         PlaylistDialog(
             onDismiss = { creating = false },
@@ -248,6 +276,9 @@ fun AccountScreen(navigator: SakuraNavigator) {
             destructive = true,
             onConfirm = {
                 deleting = null
+                // 删掉之后这个菜单就没有可操作的对象了，顺手关掉；
+                // 编辑信息那种「改完还能接着改别的」才留着。
+                actionsFor = null
                 viewModel.deletePlaylist(playlist)
             },
             onDismiss = { deleting = null },
@@ -265,26 +296,6 @@ fun AccountScreen(navigator: SakuraNavigator) {
                 viewModel.clearHistory()
             },
             onDismiss = { clearingHistory = false },
-        )
-    }
-
-    actionsFor?.let { playlist ->
-        ActionsSheet(
-            title = playlist.name,
-            onDismiss = { actionsFor = null },
-            actions = listOf(
-                SheetAction(
-                    label = "编辑信息",
-                    icon = Icons.Rounded.Edit,
-                    onClick = { editing = playlist },
-                ),
-                SheetAction(
-                    label = "删除歌单",
-                    icon = Icons.Rounded.Delete,
-                    destructive = true,
-                    onClick = { deleting = playlist },
-                ),
-            ),
         )
     }
 

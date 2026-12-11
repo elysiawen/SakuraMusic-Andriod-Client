@@ -131,6 +131,18 @@ data class TransferPayload(
     val index: Int = 0,
     /** 秒。 */
     val position: Double = 0.0,
+    /**
+     * 交过去之后要不要开始播。
+     *
+     * 桌面端 / 网页端一直在发这个字段，安卓这边以前只在收、不收也不读，所以模型里没有。
+     * 现在补上是因为「投送单曲」要显式说要播：那时只交一首、位置 0，
+     * 对方若按「照原样接手」理解，会把它当成一次暂停状态的交接。
+     *
+     * 默认 null（序列化配置 `explicitNulls = false`，不会出现在报文里）：
+     * 整条队列交接（[com.sakura.music.core.player.ConnectSync.transferTo]）保持原样，
+     * 不改变已经跑通的路径。
+     */
+    val playing: Boolean? = null,
 )
 
 /** `seek` 的 payload。 */

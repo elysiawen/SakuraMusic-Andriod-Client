@@ -153,13 +153,22 @@ internal fun EffectSettingsSheet(
         LocalSheetAccents provides SheetAccents(palette.accent, palette.accent2),
     ) {
         AdaptiveSheet(onDismiss = onDismiss) {
+            /*
+             * 标题行**钉在顶部**，只有下面的设置项滚动。
+             *
+             * 原来 `SheetHeader` 是跟设置项一起塞在 `verticalScroll` 里的：
+             * 效果项一多，往下滑标题和右上角的 × 就一起滚出屏幕，用户想关
+             * 面板得先滑回顶部。其他面板（`SheetScaffold` / `SheetBody` 那套）
+             * 的标题行都是固定的，这里对齐。
+             *
+             * 所以结构分两层：外层 Column 管整体高度与左右留白，里面
+             * 第一行是标题、第二行 `weight(1f)` 才是滚动区。
+             */
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
+                    .padding(horizontal = 16.dp),
             ) {
                 SheetHeader(
                     effectId = effectId,
@@ -170,27 +179,34 @@ internal fun EffectSettingsSheet(
                 )
                 Spacer(Modifier.height(10.dp))
 
-                specs.groupBy { it.group }.forEach { (group, allItems) ->
-                    val visibleItems = allItems.filter { it.visibleWhen(values) }
-                    AnimatedVisibility(
-                        visible = visibleItems.isNotEmpty(),
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically(),
-                    ) {
-                        GroupCard(title = group, count = visibleItems.size) {
-                            visibleItems.forEach { spec ->
-                                SettingRow(
-                                    spec = spec,
-                                    raw = read(spec.key),
-                                    values = values,
-                                    put = putField,
-                                    commit = commit,
-                                    onPreset = { patch ->
-                                        val merged = mergePreset(current, patch)
-                                        current = merged
-                                        onChange(merged.toString(), true)
-                                    },
-                                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 24.dp),
+                ) {
+                    specs.groupBy { it.group }.forEach { (group, allItems) ->
+                        val visibleItems = allItems.filter { it.visibleWhen(values) }
+                        AnimatedVisibility(
+                            visible = visibleItems.isNotEmpty(),
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                        ) {
+                            GroupCard(title = group, count = visibleItems.size) {
+                                visibleItems.forEach { spec ->
+                                    SettingRow(
+                                        spec = spec,
+                                        raw = read(spec.key),
+                                        values = values,
+                                        put = putField,
+                                        commit = commit,
+                                        onPreset = { patch ->
+                                            val merged = mergePreset(current, patch)
+                                            current = merged
+                                            onChange(merged.toString(), true)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }

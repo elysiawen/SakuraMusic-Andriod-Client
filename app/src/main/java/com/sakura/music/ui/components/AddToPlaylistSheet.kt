@@ -5,12 +5,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,16 +17,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -72,29 +66,24 @@ fun AddToPlaylistSheet(
     }
 
     /*
-     * 走 [AdaptiveSheet]：窄屏从底部弹，宽屏（平板 / 横屏）从右侧滑出。
-     * 横屏手机上底部弹层会吃掉大半个屏幕，侧边面板才合理。
+     * 走 [SheetScaffold]（内部是 [AdaptiveSheet]）：窄屏从底部弹，宽屏（平板 /
+     * 横屏）从右侧滑出。横屏手机上底部弹层会吃掉大半个屏幕，侧边面板才合理。
+     *
+     * **标题行必须交给它画，不能自己排一个 `Text`。**
+     * 侧边面板右上角那个 × 不是画在面板上的，而是 [AdaptiveSheet] 通过
+     * `LocalSheetClose` 把关闭动作传给内容区、由 `SheetBody` 的标题行消费。
+     * 自己画标题就拿不到这个回调——宽屏下这个弹层会没有关闭按钮，只能靠
+     * 点遮罩退出，和音质 / 投送到设备那几个二级面板不一致。
      */
-    AdaptiveSheet(onDismiss = onDismiss) {
+    SheetScaffold(title = "加入歌单", onDismiss = onDismiss) {
         /*
-         * `fillMaxHeight()`：让下面那个 `Column(weight(1f))` 能拿到「剩余高度」。
+         * `fillMaxSize()`：`SheetBody` 把内容放进 `Box(weight(1f))`，这里再
+         * 填满它，下面那个 `LazyColumn(weight(1f))` 才拿得到有界高度。
          *
-         * 不填满的话 `weight` 拿不到有界高度，列表只能按自己封顶的高度排，
-         * 横屏侧边面板里就只画上半截、下面被裁掉。
+         * 不再自己加 `navigationBarsPadding`：窄屏由 `ModalBottomSheet` 负责，
+         * 宽屏由 `AdaptiveSheet` 的侧边面板负责，这里再加会叠成双份。
          */
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight()
-                .navigationBarsPadding(),
-        ) {
-            Text(
-                text = "加入歌单",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 10.dp),
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
+        Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -134,14 +123,13 @@ fun AddToPlaylistSheet(
                 )
             } else {
                 /*
-                 * `fillMaxSize()`，不是 `heightIn(max = 380.dp)`。
+                 * `weight(1f)`，不是 `heightIn(max = 380.dp)`。
                  *
                  * 380dp 那个上限是「底部弹层按内容测量」时代的写法。横屏走
-                 * 右侧面板时父级是 `Column(weight(1f))`，可用高度可能 900dp
-                 * 以上；再封 380dp，列表只画一半，下面那截被裁掉——
-                 * 和播放队列那张弹层是同一个毛病。
+                 * 右侧面板时可用高度可能 900dp 以上；再封 380dp，列表只画一半，
+                 * 下面那截被裁掉——和播放队列那张弹层是同一个毛病。
                  */
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(modifier = Modifier.weight(1f)) {
                     items(list, key = { it.id }) { playlist ->
                         Row(
                             modifier = Modifier

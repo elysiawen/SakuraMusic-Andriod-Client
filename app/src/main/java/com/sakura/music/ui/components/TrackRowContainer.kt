@@ -55,6 +55,7 @@ fun TrackRowContainer(
 
     var showActions by remember { mutableStateOf(false) }
     var showAddToPlaylist by remember { mutableStateOf(false) }
+    var showCastTargets by remember { mutableStateOf(false) }
 
     val isFavorite = favorites.contains(track.key)
     val isCurrent = playback.current?.key == track.key
@@ -126,7 +127,23 @@ fun TrackRowContainer(
                     onMessage("已插入下一首播放")
                 }
             },
+            /*
+             * 投送到设备：只交这一首给同账号的另一台设备，本机队列不动。
+             *
+             * 二级面板由这里持有状态而不是 `TrackActionsSheet` 内部：那张菜单是被
+             * `if (showActions)` 控制挂载的，它自己 `onDismiss()` 之后组件就没了，
+             * 内部状态跟着一起销毁，二级面板永远弹不出来。
+             */
+            onCastToDevice = { showCastTargets = true },
             extraActions = extraActions,
+        )
+    }
+
+    if (showCastTargets) {
+        CastTargetSheet(
+            track = track,
+            onDismiss = { showCastTargets = false },
+            onMessage = onMessage,
         )
     }
 

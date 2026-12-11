@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
@@ -644,11 +645,34 @@ fun TrackActionsSheet(
     onAddToPlaylist: (() -> Unit)? = null,
     onSwitchPlatform: ((Platform) -> Unit)? = null,
     onPlayNext: (() -> Unit)? = null,
+    /**
+     * 打开「投送到设备」（只交这一首给同账号的另一台设备）。
+     *
+     * 传 null 或者当前没有别的在线设备时，这一行不出现 —— 一台设备都没登录的时候
+     * 摆一个点进去只有空态入口，等于给用户添一次无用的点击。
+     */
+    onCastToDevice: (() -> Unit)? = null,
     /** 当前音质标签；给了它就会出现「音质」这一行。 */
     qualityLabel: String? = null,
     onPickQuality: (() -> Unit)? = null,
     extraActions: List<SheetAction> = emptyList(),
 ) {
+    /*
+     * 有几台「别的」设备在线。
+     *
+     * 只用来决定「投送到设备」这一行出不出现。读的是连接通道的实时列表，
+     * 所以在另一台设备登录 / 登出之后，下次打开菜单就是新的结果。
+     *
+     * 放在这个组件里而不是让每个调用方各传一个数：这张菜单有十几处入口
+     * （列表行、播放页、各处详情页），参数一多每处都要抄一遍同样的三行。
+     */
+    val container = appContainer()
+    val castDevices by container.connectClient.devices.collectAsStateWithLifecycle()
+    val castSelfId = container.connectClient.deviceId
+    val castTargetCount = remember(castDevices, castSelfId) {
+        castDevices.count { it.deviceId != castSelfId }
+    }
+
     SheetScaffold(title = track.title.ifBlank { "未知歌曲" }, onDismiss = onDismiss) {
         /*
          * 外层套滚动：横屏侧边面板的高度是固定的（屏幕高减标题行），这首的
@@ -662,11 +686,32 @@ fun TrackActionsSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(vertical = 4.dp),
         ) {
+            /*
+             * ## 哪些行关菜单、哪些行不关
+             *
+             * **打开二级面板的三行（音质 / 投送到设备 / 加入歌单）不调 `onDismiss()`**：
+             * 一级菜单留在下面，二级叠上来。这是全站统一的层级做法——设备列表
+             * 点进设备详情就是这样（`DeviceSheet` 一直挂着，`DeviceControlSheet`
+             * 盖上去）。反过来「先关一级再开二级」有三个问题：
+             *
+             * 1. 一级瞬间消失（`ModalBottomSheet` 的退场动画没机会播），新面板
+             *    凭空出现，像换了个页面；
+             * 2. `AdaptiveSheet` 的遮罩只由**第一层**画，一级一走遮罩跟着走，
+             *    二级就没有背景压暗了（用户实测：「呼出二级菜单之后，旁边那个
+             *    压暗的就没了」）；
+             * 3. 想从二级退回一级看看别的操作，得重新点开菜单。
+             *
+             * **即时动作（下一首播放 / 收藏 / 切换音源 / extraActions）仍然先关**：
+             * 那些做完就没有「回到菜单继续操作」的必要，留着反而是个挡板。
+             *
+             * 二级面板自己完成动作后会关掉自己（`ChoiceSheet` 选中即关、
+             * `AddToPlaylistSheet` 加入后关），于是自然退回一级。
+             */
             if (onPickQuality != null && qualityLabel != null) {
                 ActionRow(
                     label = "音质（当前：$qualityLabel）",
                     icon = Icons.Rounded.HighQuality,
-                    onClick = { onDismiss(); onPickQuality() },
+                    onClick = onPickQuality,
                 )
             }
             if (onPlayNext != null) {
@@ -674,6 +719,19 @@ fun TrackActionsSheet(
                     label = "下一首播放",
                     icon = Icons.Rounded.PlaylistPlay,
                     onClick = { onDismiss(); onPlayNext() },
+                )
+            }
+            /*
+             * 投送到设备：紧挨着「下一首播放」，因为两者都是「这首歌往哪儿去」，
+             * 和下面那些「改这首歌本身」（收藏 / 加歌单 / 下载）不是一类。
+             *
+             * 是否出现由「有没有别的在线设备」决定，见参数注释。
+             */
+            if (onCastToDevice != null && castTargetCount > 0) {
+                ActionRow(
+                    label = "投送到设备",
+                    icon = Icons.Rounded.Cast,
+                    onClick = onCastToDevice,
                 )
             }
             if (onToggleFavorite != null) {
@@ -688,7 +746,7 @@ fun TrackActionsSheet(
                 ActionRow(
                     label = "加入歌单",
                     icon = Icons.Rounded.PlaylistAdd,
-                    onClick = { onDismiss(); onAddToPlaylist() },
+                    onClick = onAddToPlaylist,
                 )
             }
 
