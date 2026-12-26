@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Web
@@ -286,15 +287,15 @@ private fun DeviceRow(
 }
 
 /**
- * 协议里 kind 只区分 android / windows，其余一律当 web，图标也照这个来。
+ * 协议里 kind 按系统分 android / windows / macos / linux / web，其余（含 unknown）按网页端图标兜底。
  *
- * 不用「手机 / 显示器 / 地球」那套通用轮廓：三种设备在列表里是并排出现的，
- * 通用轮廓看久了分不出谁是谁；这里挑的是各自最有辨识度的形象——
- * 安卓机器人、Windows 那扇窗、浏览器窗口。
+ * 三类设备在列表里并排出现，图标挑各自最有辨识度的形象——
+ * 安卓机器人、Windows 那扇窗、macOS / Linux 显示器、浏览器窗口。
  */
 internal fun iconFor(kind: String): ImageVector = when (kind) {
     "android" -> Icons.Rounded.Android
     "windows" -> Icons.Rounded.DesktopWindows
+    "macos", "linux" -> Icons.Rounded.Computer
     // web 端是「一个标签页一台设备」，浏览器窗口比地球更贴切。
     else -> Icons.Rounded.Web
 }

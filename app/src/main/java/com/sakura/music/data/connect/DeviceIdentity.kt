@@ -57,7 +57,7 @@ class DeviceIdentity(
         get() = nameProvider().trim().take(MAX_NAME_LENGTH)
             .ifEmpty { fallbackName().take(MAX_NAME_LENGTH) }
 
-    /** 供界面挑图标：协议里只认 android / windows，其它值一律当 web。 */
+    /** 供界面挑图标：协议里按具体系统分 android / windows / macos / linux，其余一律当 web。 */
     val kind: String = KIND_ANDROID
 
     /**
